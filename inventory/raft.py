@@ -48,6 +48,9 @@ logger = logging.getLogger("inventory.raft")
 # O líder dá sinal de 50 em 50 ms. Um seguidor que não o ouça durante 0,3 a 0,7 s (ao acaso) candidata-se.
 HEARTBEAT_SECONDS = 0.05
 ELECTION_SECONDS = (0.3, 0.7)
+# Uma réplica acabada de arrancar dá mais tempo ao líder para a encontrar. Se se candidatasse logo, pedia votos
+# com um termo maior e deitava abaixo um líder saudável (o PySyncObj não tem "pre-vote").
+STARTUP_SECONDS = (2.5, 3.4)
 # Quanto tempo um pedido espera pela maioria (ou por um líder novo): menos do que o 1 s do Order
 COMMIT_TIMEOUT_SECONDS = 0.9
 # Repetir este comando apagava as reservas feitas entre as duas tentativas. Os outros são idempotentes.
@@ -97,15 +100,15 @@ class ReplicatedDatabase(SyncObj):
             # Responder depressa a cada pedido, em vez de juntar vários no mesmo envio (que junta ~100 ms)
             appendEntriesUseBatch=False,
             appendEntriesPeriod=HEARTBEAT_SECONDS,
-            raftMinTimeout=ELECTION_SECONDS[0],
-            raftMaxTimeout=ELECTION_SECONDS[1],
+            raftMinTimeout=STARTUP_SECONDS[0],
+            raftMaxTimeout=STARTUP_SECONDS[1],
+            onReady=self._on_ready,
             # Um líder que deixe de ouvir a maioria (rede partida) demite-se, para não haver dois
             leaderFallbackTimeout=2.0,
-            # Um pod que volta tem outro IP: tentar a cada segundo e perguntar sempre ao DNS (a biblioteca
-            # guardava o IP antigo durante 10 minutos)
-            connectionRetryTime=1.0,
-            dnsCacheTime=0.0,
-            dnsFailCacheTime=0.0,
+            connectionRetryTime=0.5,
+            # A biblioteca guardava o IP de cada réplica durante 10 minutos
+            dnsCacheTime=1.0,
+            dnsFailCacheTime=1.0,
             journalFile=str(folder / "raft.journal"),
             fullDumpFile=str(folder / "raft.snapshot"),
             serializer=self._save_snapshot,
@@ -118,6 +121,10 @@ class ReplicatedDatabase(SyncObj):
         CURRENT_TERM.labels(node=node).set_function(lambda: self.raftCurrentTerm)
         COMMIT_INDEX.labels(node=node).set_function(lambda: self.raftCommitIndex)
         REPLICATION_LATENCY.labels(node=node)  # a série começa a zero, em vez de "No data"
+
+    def _on_ready(self) -> None:
+        """Esta réplica já ouviu o líder e tem o log todo: passa a reagir depressa se ele desaparecer."""
+        self.conf.raftMinTimeout, self.conf.raftMaxTimeout = ELECTION_SECONDS
 
     @replicated
     def _apply(self, command: str, args: tuple):

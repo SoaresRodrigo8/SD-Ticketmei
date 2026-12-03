@@ -47,7 +47,7 @@ def start_service(request, monkeypatch, tmp_path):
         nodes = free_addresses(1)
         monkeypatch.setattr(main, "RAFT_NODE", nodes[0])
         monkeypatch.setattr(main, "RAFT_NODES", nodes)
-        monkeypatch.setattr(raft, "ELECTION_SECONDS", (0.16, 0.2))  # sem adversários, não vale a pena esperar
+        monkeypatch.setattr(raft, "STARTUP_SECONDS", (0.16, 0.2))  # sem adversários, não vale a pena esperar
 
     @contextmanager
     def start():

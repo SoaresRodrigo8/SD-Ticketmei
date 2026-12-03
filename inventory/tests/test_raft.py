@@ -58,7 +58,9 @@ class Cluster:
 
 
 @pytest.fixture
-def cluster(tmp_path):
+def cluster(monkeypatch, tmp_path):
+    # A primeira eleição é logo no arranque, para os testes não esperarem por ela
+    monkeypatch.setattr(raft, "STARTUP_SECONDS", raft.ELECTION_SECONDS)
     cluster = Cluster(tmp_path)
     yield cluster
     cluster.close()
@@ -213,6 +215,27 @@ def test_a_replica_that_comes_back_catches_up(cluster):
     cluster.start(absent)
 
     wait_until(lambda: cluster.stock(absent) == 17)
+
+
+def test_a_replica_that_comes_back_does_not_bring_down_a_healthy_leader(cluster, monkeypatch):
+    # Das duas pontas, liga-se a que tem o endereço maior. Com o líder no maior, é ele que tem de voltar a
+    # ligar-se à réplica que regressa, e isso pode demorar mais do que o tempo de uma eleição
+    while cluster.leader() != max(cluster.addresses):
+        other = cluster.leader()
+        cluster.stop(other)
+        cluster.leader()
+        cluster.start(other)
+    leader, absent = cluster.leader(), min(cluster.addresses)
+    term = cluster.running[leader].status()["term"]
+    monkeypatch.undo()  # os tempos verdadeiros
+
+    for _ in range(3):
+        cluster.stop(absent)
+        time.sleep(0.1)
+        cluster.start(absent)
+        wait_until(lambda: cluster.running[absent].status()["leader"] == leader)
+
+    assert (cluster.leader(), cluster.running[leader].status()["term"]) == (leader, term)
 
 
 def test_the_stock_survives_a_restart_of_the_three_replicas(cluster):
