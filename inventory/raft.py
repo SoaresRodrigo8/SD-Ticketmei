@@ -112,7 +112,7 @@ class Transport(TCPTransport):
 
 class ReplicatedDatabase(SyncObj):
     """
-    Uma réplica do stock. Tem os mesmos métodos que a LocalDatabase (main.py): execute, read e close.
+    Uma réplica do stock. Tem os mesmos métodos que a LocalDatabase (main.py): execute, read, status e close.
 
     node       endereço desta réplica ("host:porta", a porta do Raft)
     nodes      endereços de todas as réplicas, incluindo esta
