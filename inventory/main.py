@@ -130,6 +130,10 @@ class Stock(BaseModel):
     available_tickets: int
 
 
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
 def load_stock_file(path: Path) -> list[StockRequest]:
     """Lê e valida o stock inicial. Falha no arranque se tiver campos em falta ou eventos repetidos."""
     entries = TypeAdapter(list[StockRequest]).validate_json(path.read_bytes())
@@ -204,6 +208,10 @@ def find_stock(conn: sqlite3.Connection, event_id: str) -> Stock | None:
     return Stock(**dict(row)) if row else None
 
 
+def all_stock(conn: sqlite3.Connection) -> list[Stock]:
+    return [Stock(**dict(row)) for row in conn.execute("SELECT * FROM stock ORDER BY event_id")]
+
+
 def set_stock(conn: sqlite3.Connection, event_id: str, total_tickets: int) -> Stock:
     """
     Define o total de um evento (cria-o se não existir), repõe o disponível e apaga as reservas desse
@@ -218,7 +226,8 @@ def set_stock(conn: sqlite3.Connection, event_id: str, total_tickets: int) -> St
     return Stock(event_id=event_id, total_tickets=total_tickets, available_tickets=total_tickets)
 
 
-def reserve(conn: sqlite3.Connection, order_id: str, event_id: str, quantity: int) -> tuple[str, Reservation | None]:
+def reserve(conn: sqlite3.Connection, order_id: str, event_id: str, quantity: int,
+            created_at: str) -> tuple[str, Reservation | None]:
     """
     Reserva bilhetes para uma compra. Devolve (resultado, reserva):
         reserved          reservou agora
@@ -250,13 +259,13 @@ def reserve(conn: sqlite3.Connection, order_id: str, event_id: str, quantity: in
         conn.execute(
             "INSERT INTO reservations (order_id, event_id, quantity, status, created_at)"
             " VALUES (?, ?, ?, 'RESERVED', ?)",
-            (order_id, event_id, quantity, datetime.now(timezone.utc).isoformat(timespec="milliseconds")),
+            (order_id, event_id, quantity, created_at),
         )
         left = find_stock(conn, event_id).available_tickets
     return "reserved", Reservation(order_id=order_id, event_id=event_id, quantity=quantity, available_tickets=left)
 
 
-def release(conn: sqlite3.Connection, order_id: str) -> str | None:
+def release(conn: sqlite3.Connection, order_id: str, created_at: str) -> str | None:
     """
     Liberta os bilhetes de uma compra. Devolve o evento onde repôs os bilhetes, ou None se não havia
     nada para repor (a compra já tinha sido libertada, ou nunca reservou).
@@ -270,7 +279,7 @@ def release(conn: sqlite3.Connection, order_id: str) -> str | None:
             conn.execute(
                 "INSERT INTO reservations (order_id, event_id, quantity, status, created_at)"
                 " VALUES (?, NULL, 0, 'RELEASED', ?)",
-                (order_id, datetime.now(timezone.utc).isoformat(timespec="milliseconds")),
+                (order_id, created_at),
             )
             return None
         if reservation["status"] == "RELEASED":
@@ -283,15 +292,46 @@ def release(conn: sqlite3.Connection, order_id: str) -> str | None:
     return reservation["event_id"]
 
 
-def load_initial_stock(conn: sqlite3.Connection, path: Path) -> int:
-    """Carrega o stock inicial se a tabela estiver vazia. Devolve quantos eventos carregou."""
+def replace_stock(conn: sqlite3.Connection, event_id: str, total_tickets: int) -> Stock:
+    """POST /inventory/stock: set_stock() numa transação própria."""
+    with transaction(conn):
+        return set_stock(conn, event_id, total_tickets)
+
+
+def load_initial_stock(conn: sqlite3.Connection, entries: list[tuple[str, int]]) -> int:
+    """Carrega o stock inicial, (evento, total), se a tabela estiver vazia. Devolve quantos eventos carregou."""
     if conn.execute("SELECT 1 FROM stock LIMIT 1").fetchone():
         return 0
-    entries = load_stock_file(path)
     with transaction(conn):
-        for entry in entries:
-            set_stock(conn, entry.event_id, entry.total_tickets)
+        for event_id, total_tickets in entries:
+            set_stock(conn, event_id, total_tickets)
     return len(entries)
+
+
+# As únicas operações que mudam o stock. São deterministas: o resultado só depende da base de dados e dos
+# argumentos (por isso a hora é um argumento, e não lida aqui dentro).
+COMMANDS = {
+    "reserve": reserve,
+    "release": release,
+    "replace_stock": replace_stock,
+    "load_initial_stock": load_initial_stock,
+}
+
+
+class LocalDatabase:
+    """A base de dados SQLite deste processo: cada comando corre logo, e ficam em fila por haver um só processo."""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+
+    async def execute(self, command: str, *args):
+        return COMMANDS[command](self.conn, *args)
+
+    def read(self, query, *args):
+        return query(self.conn, *args)
+
+    def close(self) -> None:
+        self.conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -370,13 +410,13 @@ class MetricsMiddleware:
 async def lifespan(app: FastAPI):
     check_single_process(os.environ)
 
-    app.state.db = open_database(INVENTORY_DB_PATH, SQLITE_JOURNAL_MODE)
+    initial_stock = [(entry.event_id, entry.total_tickets) for entry in load_stock_file(STOCK_FILE)]
+
+    app.state.db = LocalDatabase(open_database(INVENTORY_DB_PATH, SQLITE_JOURNAL_MODE))
     logger.info("Base de dados em %s (journal_mode=%s)", INVENTORY_DB_PATH, SQLITE_JOURNAL_MODE)
-    loaded = load_initial_stock(app.state.db, STOCK_FILE)
+    loaded = await app.state.db.execute("load_initial_stock", initial_stock)
     if loaded:
         logger.info("Stock inicial: %d eventos carregados de %s", loaded, STOCK_FILE)
-    for row in app.state.db.execute("SELECT event_id, available_tickets FROM stock"):
-        AVAILABLE.labels(event_id=row["event_id"]).set(row["available_tickets"])
     yield
     app.state.db.close()
 
@@ -410,7 +450,8 @@ async def validation_error(request: Request, exc: RequestValidationError) -> JSO
 )
 async def reserve_tickets(request: ReserveRequest) -> Response:
     """Reserva bilhetes para uma compra (passo 1 da Saga). Idempotente pelo order_id."""
-    result, reservation = reserve(app.state.db, request.order_id, request.event_id, request.quantity)
+    result, reservation = await app.state.db.execute(
+        "reserve", request.order_id, request.event_id, request.quantity, now_iso())
     RESERVATIONS.labels(result=result).inc()
     if result == "insufficient":
         return JSONResponse(status_code=409, content={"error": "Not enough tickets"})
@@ -418,24 +459,21 @@ async def reserve_tickets(request: ReserveRequest) -> Response:
         return JSONResponse(status_code=409, content={"error": "Order already released"})
     if result == "unknown_event":
         return JSONResponse(status_code=404, content={"detail": f"Evento '{request.event_id}' sem stock definido"})
-    AVAILABLE.labels(event_id=reservation.event_id).set(reservation.available_tickets)
     return JSONResponse(content=reservation.model_dump())
 
 
 @app.post("/inventory/release")
 async def release_tickets(request: ReleaseRequest) -> dict:
     """Liberta os bilhetes de uma compra (compensação da Saga). Idempotente: responde sempre 200."""
-    event_id = release(app.state.db, request.order_id)
+    event_id = await app.state.db.execute("release", request.order_id, now_iso())
     RELEASES.labels(result="released" if event_id else "noop").inc()
-    if event_id:
-        AVAILABLE.labels(event_id=event_id).set(find_stock(app.state.db, event_id).available_tickets)
     return {"released": event_id is not None}
 
 
 @app.get("/inventory/{event_id}", response_model=Stock, responses={404: {"description": "Evento sem stock definido"}})
 async def get_stock(event_id: str) -> Response:
     """Stock de um evento."""
-    stock = find_stock(app.state.db, event_id)
+    stock = app.state.db.read(find_stock, event_id)
     if stock is None:
         return JSONResponse(status_code=404, content={"detail": f"Evento '{event_id}' sem stock definido"})
     return JSONResponse(content=stock.model_dump())
@@ -444,9 +482,7 @@ async def get_stock(event_id: str) -> Response:
 @app.post("/inventory/stock", response_model=Stock)
 async def define_stock(request: StockRequest) -> Stock:
     """Define o total de bilhetes de um evento, repõe o disponível e apaga as reservas desse evento."""
-    with transaction(app.state.db):
-        stock = set_stock(app.state.db, request.event_id, request.total_tickets)
-    AVAILABLE.labels(event_id=stock.event_id).set(stock.available_tickets)
+    stock = await app.state.db.execute("replace_stock", request.event_id, request.total_tickets)
     logger.info("Stock de %s definido: %d bilhetes", request.event_id, request.total_tickets)
     return stock
 
@@ -459,5 +495,7 @@ async def health() -> dict:
 
 @app.get("/metrics", include_in_schema=False)
 async def metrics() -> Response:
-    """Expõe as métricas para o Prometheus."""
+    """Expõe as métricas para o Prometheus. O stock disponível é lido da base de dados neste momento."""
+    for stock in app.state.db.read(all_stock):
+        AVAILABLE.labels(event_id=stock.event_id).set(stock.available_tickets)
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)

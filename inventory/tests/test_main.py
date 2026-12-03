@@ -322,16 +322,20 @@ def test_releases_are_counted_by_result(client):
 
 
 def test_available_tickets_gauge_follows_the_stock(client):
+    def scraped(event_id: str) -> float:
+        client.get("/metrics")  # o Gauge é lido da base de dados em cada scrape do Prometheus
+        return metric("inventory_available_tickets", event_id=event_id)
+
     expected = json.loads(main.STOCK_FILE.read_text(encoding="utf-8"))[0]
-    assert metric("inventory_available_tickets", event_id=expected["event_id"]) == expected["total_tickets"]
+    assert scraped(expected["event_id"]) == expected["total_tickets"]
 
     set_stock(client, "evt-101", 20)
-    assert metric("inventory_available_tickets", event_id="evt-101") == 20
+    assert scraped("evt-101") == 20
     request = reserve_request(quantity=3)
     client.post("/inventory/reserve", json=request)
-    assert metric("inventory_available_tickets", event_id="evt-101") == 17
+    assert scraped("evt-101") == 17
     release(client, request["order_id"])
-    assert metric("inventory_available_tickets", event_id="evt-101") == 20
+    assert scraped("evt-101") == 20
 
 
 def test_requests_are_counted_by_route_and_status(client):
