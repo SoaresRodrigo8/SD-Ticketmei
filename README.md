@@ -71,15 +71,16 @@ As linhas tracejadas são o Prometheus a recolher métricas (*scrape*) de cada c
 │   └── prometheus.yml            # Configuração de scraping
 ├── grafana/
 │   ├── provisioning/             # Datasource e provider de dashboards
-│   └── dashboards/               # dashboard1.json, catalog.json, order-notification.json, rabbitmq-overview.json, kubernetes.json
+│   └── dashboards/               # dashboard1.json, catalog.json, order-notification.json, rabbitmq-overview.json, kubernetes.json, circuit-breaker.json, raft.json
 ├── k6/
 │   ├── load-test.js              # Teste de carga dos eventos (fornecido pela docente)
 │   ├── orders-test.js            # Teste de carga das compras
-│   └── rate-limit-test.js        # Demonstração do rate limiter (429)
+│   ├── rate-limit-test.js        # Demonstração do rate limiter (429)
+│   └── raft-test.js              # Falha do líder do Raft com 100 utilizadores a reservar
 ├── k8s/                          # Manifestos Kubernetes, sincronizados pelo Argo CD (fase 3)
 │   └── monitoring/               # Prometheus, Grafana e cAdvisor no cluster
 ├── argocd/application.yaml       # Application do Argo CD (aplicada uma vez)
-├── k8s-tools/                    # Imagens locais, gerador de ConfigMaps e Jobs do k6 no cluster
+├── k8s-tools/                    # Imagens locais, gerador de ConfigMaps, Jobs do k6 no cluster e raft.ps1 (estado das réplicas)
 ├── docs/img/                     # Capturas de ecrã usadas neste README
 ├── docker-compose.yml
 └── README.md
@@ -424,7 +425,7 @@ A entrega é **at-least-once**: nenhuma notificação se perde, mas, se o Notifi
 
 ### Prometheus
 
-O Prometheus faz *scrape* (pull) de 5 em 5 segundos dos targets definidos em `prometheus/prometheus.yml`: `api-gateway:8000`, `catalog:8001`, `order:8002`, `notification:8003`, `cadvisor:8080` e o RabbitMQ (`rabbitmq:15692`) em dois jobs: `rabbitmq` (métricas gerais, em `/metrics`) e `rabbitmq-queues` (métricas por fila, em `/metrics/detailed`). O plugin de métricas do RabbitMQ vem ativo na imagem oficial.
+O Prometheus faz *scrape* (pull) de 5 em 5 segundos dos targets definidos em `prometheus/prometheus.yml`: `api-gateway:8000`, `catalog:8001`, `order:8002`, `notification:8003`, as réplicas do Inventory (o nome `inventory-replicas` devolve o IP de cada uma), `cadvisor:8080` e o RabbitMQ (`rabbitmq:15692`) em dois jobs: `rabbitmq` (métricas gerais, em `/metrics`) e `rabbitmq-queues` (métricas por fila, em `/metrics/detailed`). O plugin de métricas do RabbitMQ vem ativo na imagem oficial.
 
 Em http://localhost:9090/targets os três targets devem aparecer como **UP**:
 
@@ -644,9 +645,10 @@ A partir da Fase 3, todos os componentes correm no Kubernetes do Docker Desktop 
 | `k8s/catalog.yaml`      | Deployment, Service                                  |                                                                         |
 | `k8s/order.yaml`        | PVC, Deployment, Service                             | Base de dados SQLite no disco persistente                               |
 | `k8s/notification.yaml` | PVC, Deployment, Service                             | Log de entregas no disco persistente                                    |
+| `k8s/inventory.yaml`    | StatefulSet (3 réplicas), PVC e Service por réplica, Service | Raft: ver [Raft no cluster](#raft-no-cluster-parte-ii-fase-3)          |
 | `k8s/api-gateway.yaml`  | Deployment, Service LoadBalancer                     | Única entrada dos clientes: http://localhost:8000                      |
 
-Todos os serviços têm *readiness* e *liveness probes* no `/health`, pedidos e limites de memória, e *rolling updates* sem interrupção (`maxUnavailable: 0`).
+Todos os serviços têm *readiness* e *liveness probes* no `/health` (a *readiness* do Inventory é no `/ready`), pedidos e limites de memória, e *rolling updates* sem interrupção (`maxUnavailable: 0`).
 
 ### GitOps com Argo CD
 
@@ -666,6 +668,7 @@ kubectl port-forward svc/argocd-server -n argocd 8443:443   # interface em https
 ```powershell
 .\k8s-tools\k6.ps1 eventos   # GET /events, até 500 utilizadores virtuais
 .\k8s-tools\k6.ps1 compras   # POST e GET /orders, 50 utilizadores virtuais
+.\k8s-tools\k6.ps1 raft      # reservas no Inventory, 100 utilizadores virtuais, com a falha do líder a meio
 ```
 
 O k6 corre num Job dentro do cluster e usa o endereço interno `http://api-gateway:8000`, tal como na rede do compose.
@@ -731,3 +734,39 @@ push no main ─► CD (.github/workflows/cd.yml)
 Configuração em `k8s/api-gateway.yaml`: `REDIS_URL`, `RATE_LIMIT_PER_SECOND`, `RATE_LIMIT_BURST`.
 
 Demonstração: `.\k8s-tools\k6.ps1 limite` (um cliente a tentar 20 compras por segundo durante 30 s: ~5/s aceites, o resto 429) e o dashboard **TicketMei - Kubernetes** no Grafana.
+
+## Raft no cluster (Parte II, Fase 3)
+
+No cluster local o Inventory corre com **três réplicas e Raft** (`k8s/inventory.yaml`). O algoritmo e as decisões do serviço estão em [Raft: três réplicas com o mesmo stock](#raft-três-réplicas-com-o-mesmo-stock-fase-3-opcional).
+
+- **StatefulSet, e não Deployment:** no Raft cada réplica é alguém em concreto. O nome (`inventory-0`, `inventory-1`, `inventory-2`) e o disco, com o log e o voto dela, têm de ser os mesmos depois de um reinício.
+- **`inventory`** é o Service que o Order usa, e não mudou: o pedido vai para qualquer réplica pronta.
+- **`inventory-0`, `inventory-1` e `inventory-2`**, um Service por réplica, servem para elas falarem entre si. Um pod que reinicia muda de IP, mas o IP do Service não muda.
+- **`inventory-replicas`** (sem IP próprio) é onde o Prometheus descobre as três.
+- **Atualizações:** uma réplica de cada vez, e a seguinte só depois de a anterior ter o stock atualizado (`/ready`). Nunca ficam duas em baixo, por isso há sempre maioria.
+- **No cluster global** o Inventory continua com uma réplica e SQLite: a quota do grupo só permite 2 PVCs, e o Raft precisa de um disco por réplica.
+
+### Teste da falha do líder
+
+```powershell
+.\k8s-tools\k6.ps1 raft              # terminal 1: 100 utilizadores a reservar, 90 s
+.\k8s-tools\raft.ps1 -MatarLider     # terminal 2, aos ~30 s: kubectl delete pod do líder
+.\k8s-tools\raft.ps1                 # papel, termo, índice confirmado e stock de cada réplica
+```
+
+O teste vende 12 000 bilhetes. Quem não tem resposta repete a reserva com o mesmo `order_id`, como o Order faz. Resultados no Docker Desktop:
+
+| Falha a meio do teste                            | Janela sem escritas | Trocas de líder | Pedidos com erro   | Vendidos | Réplicas no fim |
+| ------------------------------------------------ | ------------------- | --------------- | ------------------ | -------- | --------------- |
+| `kubectl delete pod` do líder (duas vezes)       | 0,38 s e 0,58 s     | 1               | 0 de 18 000        | 12 000   | iguais          |
+| `kubectl delete pod --grace-period=0 --force`    | 0,71 s              | 1               | 0 de 18 000        | 12 000   | iguais          |
+| `kubectl rollout restart` (troca as três)        | 0,62 s              | 2               | 58 (0,3 %)         | 12 000   | iguais          |
+
+- A **janela da eleição** é o maior intervalo entre duas escritas com sucesso (`janela_sem_escritas`, medida por um utilizador que está sempre a escrever). São os 0,3 a 0,7 s que um seguidor espera antes de se candidatar, mais a votação.
+- Quase não há erros porque os pedidos **esperam pelo líder novo** até 0,9 s em vez de falharem logo.
+- **Com a Saga completa** (50 compras por segundo no Order, líder morto a meio): 1996 compras confirmadas e 5 com 503, que foram libertadas. O stock das três réplicas ficou em 50 000 − 1996.
+- **1000 compradores ao mesmo tempo para 20 bilhetes:** 20 compras confirmadas, 980 com 409 e as três réplicas a 0.
+
+![Dashboard TicketMei - Raft durante a falha do líder](docs/img/dashboard-raft.png)
+
+No dashboard **TicketMei - Raft**: a `inventory-0` era o líder e foi morta às 23:34:45, a `inventory-2` assumiu logo a seguir, e a `inventory-0` regressou como seguidor e recuperou o atraso do log.
