@@ -5,7 +5,6 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 
 import main
@@ -29,12 +28,11 @@ def test_initial_stock_is_loaded_from_the_stock_file(client):
                          "available_tickets": entry["total_tickets"]}
 
 
-def test_initial_stock_is_not_loaded_again_over_existing_stock(monkeypatch, tmp_path):
-    # Depois de um reinício, o stock é o da base de dados, e não o do ficheiro
-    monkeypatch.setattr(main, "INVENTORY_DB_PATH", tmp_path / "inventory.db")
-    with TestClient(main.app) as first:
+def test_initial_stock_is_not_loaded_again_over_existing_stock(start_service):
+    # Depois de um reinício, o stock é o que estava no disco, e não o do ficheiro
+    with start_service() as first:
         set_stock(first, "evt-101", 20)
-    with TestClient(main.app) as second:
+    with start_service() as second:
         assert second.get("/inventory/evt-101").json()["available_tickets"] == 20
 
 
@@ -74,6 +72,7 @@ def test_set_stock_can_create_a_new_event(client):
 
 @pytest.mark.parametrize("body", [
     {"event_id": "evt-101", "total_tickets": -1},
+    {"event_id": "evt-101", "total_tickets": 10**30},  # não cabe num INTEGER do SQLite
     {"event_id": "evt-101"},
     {"total_tickets": 10},
     {"event_id": "", "total_tickets": 10},
@@ -160,6 +159,7 @@ def test_200_simultaneous_reservations_with_20_tickets_sell_exactly_20(client):
 @pytest.mark.parametrize("change", [
     {"quantity": 0},
     {"quantity": -1},
+    {"quantity": 10**30},
     {"order_id": ""},
     {"event_id": ""},
 ])

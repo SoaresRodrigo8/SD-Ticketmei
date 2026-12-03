@@ -4,32 +4,15 @@ Testes do Raft (raft.py): três réplicas verdadeiras no mesmo processo, ligadas
 """
 
 import asyncio
-import socket
 import time
 
 import pytest
+from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
 
 import main
 import raft
-
-
-def free_addresses(count: int) -> list[str]:
-    sockets = [socket.create_server(("127.0.0.1", 0)) for _ in range(count)]
-    addresses = [f"127.0.0.1:{s.getsockname()[1]}" for s in sockets]
-    for s in sockets:
-        s.close()
-    return addresses
-
-
-def wait_until(condition, timeout: float = 10.0):
-    """Espera que a condição devolva um valor verdadeiro, e devolve-o."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = condition()
-        if value:
-            return value
-        time.sleep(0.02)
-    raise AssertionError(f"a condição não se verificou em {timeout} s")
+from conftest import free_addresses, reserve_request, wait_until
 
 
 class Cluster:
@@ -298,3 +281,83 @@ def test_only_idempotent_commands_are_repeated_when_the_leader_changes(cluster, 
             cluster.execute(leader, *args)
 
     assert len(attempts) == (2 if repeated else 1)
+
+
+# --- O serviço em modo Raft -------------------------------------------------------------
+
+def test_raft_is_off_without_configuration():
+    assert main.raft_config({}) == ("", [])
+
+
+def test_raft_config_reads_the_node_and_its_partners():
+    env = {"RAFT_NODE": "inv-1:4321", "RAFT_NODES": "inv-0:4321, inv-1:4321,inv-2:4321"}
+
+    assert main.raft_config(env) == ("inv-1:4321", ["inv-0:4321", "inv-1:4321", "inv-2:4321"])
+
+
+@pytest.mark.parametrize("node", ["", "inv-9:4321"])
+def test_raft_config_refuses_a_node_outside_the_cluster(node):
+    # Uma réplica com o nome errado contava como uma quarta, e as maiorias deixavam de se cruzar
+    with pytest.raises(RuntimeError):
+        main.raft_config({"RAFT_NODE": node, "RAFT_NODES": "inv-0:4321,inv-1:4321"})
+
+
+@pytest.fixture
+def lonely_client(monkeypatch, tmp_path):
+    """O serviço numa réplica que não encontra as outras duas (não há maioria)."""
+    nodes = free_addresses(3)
+    monkeypatch.setattr(main, "INVENTORY_DB_PATH", tmp_path / "inventory.db")
+    monkeypatch.setattr(main, "RAFT_NODE", nodes[0])
+    monkeypatch.setattr(main, "RAFT_NODES", nodes)
+    with TestClient(main.app) as client:
+        yield client
+
+
+def test_without_a_majority_the_service_answers_503_and_is_not_ready(lonely_client):
+    response = lonely_client.post("/inventory/reserve", json=reserve_request())
+
+    assert response.status_code == 503
+    assert response.json() == {"error": "No Raft quorum, try again later"}
+    # Vivo, para o Kubernetes não o reiniciar; mas fora do Service, porque não tem o stock
+    assert lonely_client.get("/health").status_code == 200
+    assert lonely_client.get("/ready").status_code == 503
+
+
+@pytest.mark.parametrize("start_service", ["raft"], indirect=True)
+def test_health_shows_the_state_of_the_replica(client):
+    state = client.get("/health").json()["raft"]
+
+    assert state["role"] == "leader"
+    assert state["leader"] == state["node"] == main.RAFT_NODE
+    assert state["term"] >= 1
+    assert state["commit_index"] >= 2
+
+
+@pytest.mark.parametrize("start_service", ["raft"], indirect=True)
+def test_raft_metrics(client):
+    def metric(name: str) -> float:
+        return REGISTRY.get_sample_value(name, {"node": main.RAFT_NODE})
+
+    commit_index, replications = metric("raft_commit_index"), metric("raft_replication_latency_seconds_count")
+    client.post("/inventory/reserve", json=reserve_request())
+
+    assert metric("raft_is_leader") == 1
+    assert metric("raft_current_term") >= 1
+    assert metric("raft_commit_index") == commit_index + 1
+    assert metric("raft_replication_latency_seconds_count") == replications + 1
+
+
+def test_only_the_leader_reports_itself_as_leader_and_measures_the_replication(cluster):
+    def metric(name: str, address: str) -> float:
+        return REGISTRY.get_sample_value(name, {"node": address}) or 0
+
+    leader = cluster.leader()
+    for address in cluster.addresses:
+        cluster.execute(address, "replace_stock", "evt-1", 20)
+
+    assert {a: metric("raft_is_leader", a) for a in cluster.addresses} == {
+        a: int(a == leader) for a in cluster.addresses}
+    assert metric("raft_replication_latency_seconds_count", leader) == 1
+    for follower in cluster.followers():
+        assert metric("raft_replication_latency_seconds_count", follower) == 0
+    wait_until(lambda: len({metric("raft_commit_index", a) for a in cluster.addresses}) == 1)

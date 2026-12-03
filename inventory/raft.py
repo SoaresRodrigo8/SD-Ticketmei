@@ -23,6 +23,12 @@ resposta é 503 e nada é vendido: prefere-se a consistência à disponibilidade
 Disco: cada réplica guarda o log, o termo e o voto (raft.journal). Sem isso, uma réplica reiniciada podia
 votar duas vezes no mesmo termo e eleger um líder sem as últimas vendas. De tempos a tempos o log é trocado
 por um snapshot do stock (raft.snapshot), que também é o que recebe uma réplica que perdeu o disco.
+
+Métricas (label node: o endereço da réplica):
+    raft_is_leader                      Gauge      1 = líder, 0 = seguidor
+    raft_current_term                   Gauge      termo atual (sobe em cada eleição)
+    raft_commit_index                   Gauge      última entrada do log confirmada pela maioria
+    raft_replication_latency_seconds    Histogram  medido só no líder: do pedido até a maioria ter a entrada
 """
 
 import asyncio
@@ -30,9 +36,11 @@ import logging
 import pickle
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
+from prometheus_client import Gauge, Histogram
 from pysyncobj import FAIL_REASON, SyncObj, SyncObjConf, replicated
 
 logger = logging.getLogger("inventory.raft")
@@ -46,6 +54,17 @@ COMMIT_TIMEOUT_SECONDS = 0.9
 NOT_REPEATABLE = {"replace_stock"}
 
 ROLES = ("follower", "candidate", "leader")  # a numeração do PySyncObj
+
+
+IS_LEADER = Gauge("raft_is_leader", "Papel da réplica: 1 = líder, 0 = seguidor", ["node"])
+CURRENT_TERM = Gauge("raft_current_term", "Termo atual do Raft", ["node"])
+COMMIT_INDEX = Gauge("raft_commit_index", "Índice da última entrada do log confirmada pela maioria", ["node"])
+REPLICATION_LATENCY = Histogram(
+    "raft_replication_latency_seconds",
+    "Tempo entre o líder receber um comando e a maioria das réplicas o ter (com 3 réplicas: líder + 1 seguidor)",
+    ["node"],
+    buckets=(0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0),
+)
 
 
 class NoQuorumError(Exception):
@@ -73,6 +92,7 @@ class ReplicatedDatabase(SyncObj):
         self.db = new_db()
         # A thread do Raft escreve e a dos pedidos HTTP lê, pela mesma ligação ao SQLite
         self.lock = threading.Lock()
+        folder.mkdir(parents=True, exist_ok=True)
         super().__init__(node, [other for other in nodes if other != node], SyncObjConf(
             # Responder depressa a cada pedido, em vez de juntar vários no mesmo envio (que junta ~100 ms)
             appendEntriesUseBatch=False,
@@ -90,7 +110,14 @@ class ReplicatedDatabase(SyncObj):
             fullDumpFile=str(folder / "raft.snapshot"),
             serializer=self._save_snapshot,
             deserializer=self._load_snapshot,
+            onStateChanged=lambda old, new: logger.info("Raft: %s passou de %s a %s (termo %d)", node, ROLES[old],
+                                                        ROLES[new], self.raftCurrentTerm),
         ))
+        # Lidos em cada scrape do Prometheus
+        IS_LEADER.labels(node=node).set_function(self._isLeader)
+        CURRENT_TERM.labels(node=node).set_function(lambda: self.raftCurrentTerm)
+        COMMIT_INDEX.labels(node=node).set_function(lambda: self.raftCommitIndex)
+        REPLICATION_LATENCY.labels(node=node)  # a série começa a zero, em vez de "No data"
 
     @replicated
     def _apply(self, command: str, args: tuple):
@@ -138,6 +165,7 @@ class ReplicatedDatabase(SyncObj):
                 if not done.done():  # o pedido já desistiu (timeout)
                     done.set_result((result, error))
 
+            started, was_leader = time.perf_counter(), self._isLeader()
             self._apply(command, args, callback=lambda *outcome, finish=finish: loop.call_soon_threadsafe(
                 finish, *outcome))
             try:
@@ -145,6 +173,8 @@ class ReplicatedDatabase(SyncObj):
             except TimeoutError:
                 break
             if error == FAIL_REASON.SUCCESS:
+                if was_leader:
+                    REPLICATION_LATENCY.labels(node=self.selfNode.address).observe(time.perf_counter() - started)
                 if isinstance(result, Exception):
                     raise result
                 return result
