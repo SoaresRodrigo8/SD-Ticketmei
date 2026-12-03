@@ -30,9 +30,14 @@ scrape_configs:
     static_configs:
       - targets: ['payment:8004']
 
+  # O nome inventory-replicas devolve o IP de cada réplica: três no cluster (Raft), uma no compose.
+  # Com 'inventory:8005', cada scrape ia parar a uma réplica ao acaso.
   - job_name: 'inventory'
-    static_configs:
-      - targets: ['inventory:8005']
+    dns_sd_configs:
+      - names: ['inventory-replicas']
+        type: A
+        port: 8005
+        refresh_interval: 5s
 
   - job_name: 'rabbitmq'
     static_configs:
