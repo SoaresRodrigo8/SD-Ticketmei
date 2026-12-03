@@ -143,3 +143,158 @@ def test_a_command_that_fails_does_not_block_the_next_ones(cluster):
     assert cluster.execute(leader, *reserve_args("compra-1"))[0] == "reserved"
     for address in cluster.addresses:
         wait_until(lambda: cluster.stock(address) == 19)
+
+
+# --- Falhas -----------------------------------------------------------------------------
+
+def test_when_the_leader_dies_another_takes_over_with_the_same_stock(cluster):
+    old_leader = cluster.leader()
+    cluster.execute(old_leader, "replace_stock", "evt-1", 20)
+    cluster.execute(old_leader, *reserve_args("compra-1", 3))
+    old_term = cluster.running[old_leader].status()["term"]
+
+    cluster.stop(old_leader)
+
+    new_leader = cluster.leader()
+    assert new_leader != old_leader
+    assert cluster.running[new_leader].status()["term"] > old_term
+    assert cluster.execute(new_leader, *reserve_args("compra-2", 1))[1].available_tickets == 16
+
+
+def test_killing_the_leader_under_load_never_sells_too_much_nor_loses_a_sale(cluster):
+    # Cada cliente insiste com o mesmo order_id até ter uma resposta, como o Order e o k6. No fim, as compras
+    # com resposta 200 têm de ser exatamente as que estão registadas nas réplicas que sobraram.
+    leader = cluster.leader()
+    cluster.execute(leader, "replace_stock", "evt-1", 100)
+    sold = set()
+
+    async def customer(number: int):
+        while True:
+            alive = [n for a, n in cluster.running.items() if a != leader or not killed.is_set()]
+            try:
+                result, _ = await alive[number % len(alive)].execute(*reserve_args(f"compra-{number}"))
+            except raft.NoQuorumError:
+                continue
+            if result in ("reserved", "duplicate"):
+                sold.add(f"compra-{number}")
+            return
+
+    async def scenario():
+        customers = [asyncio.create_task(customer(i)) for i in range(60)]
+        await asyncio.sleep(0.01)
+        killed.set()
+        await asyncio.to_thread(cluster.stop, leader)
+        customers += [asyncio.create_task(customer(i)) for i in range(60, 300)]
+        await asyncio.wait_for(asyncio.gather(*customers), 30)
+
+    killed = asyncio.Event()
+    asyncio.run(scenario())
+
+    assert len(sold) == 100
+    for address in cluster.running:
+        wait_until(lambda: cluster.stock(address) == 0)
+        registered = cluster.running[address].read(lambda db: {
+            row["order_id"] for row in db.execute("SELECT order_id FROM reservations WHERE status = 'RESERVED'")})
+        assert registered == sold
+
+
+def test_without_a_majority_nothing_is_sold(cluster):
+    leader = cluster.leader()
+    cluster.execute(leader, "replace_stock", "evt-1", 20)
+    for follower in cluster.followers():
+        cluster.stop(follower)
+
+    started = time.monotonic()
+    with pytest.raises(raft.NoQuorumError):
+        cluster.execute(leader, *reserve_args("compra-1"))
+
+    assert time.monotonic() - started < 1.0  # responde antes de o Order desistir (1 s)
+    assert cluster.stock(leader) == 20
+
+
+def test_a_leader_without_a_majority_steps_down(cluster):
+    leader = cluster.leader()
+    for follower in cluster.followers():
+        cluster.stop(follower)
+
+    wait_until(lambda: cluster.running[leader].status()["role"] != "leader", timeout=5)
+
+
+def test_a_replica_that_comes_back_catches_up(cluster):
+    absent = cluster.followers()[0]
+    cluster.stop(absent)
+    leader = cluster.leader()
+    cluster.execute(leader, "replace_stock", "evt-1", 20)
+    cluster.execute(leader, *reserve_args("compra-1", 3))
+
+    cluster.start(absent)
+
+    wait_until(lambda: cluster.stock(absent) == 17)
+
+
+def test_the_stock_survives_a_restart_of_the_three_replicas(cluster):
+    leader = cluster.leader()
+    cluster.execute(leader, "replace_stock", "evt-1", 20)
+    cluster.execute(leader, *reserve_args("compra-1", 3))
+    term = cluster.running[leader].status()["term"]
+
+    for address in cluster.addresses:
+        cluster.stop(address)
+    for address in cluster.addresses:
+        cluster.start(address)
+
+    # O termo não pode andar para trás: é o que impede uma réplica de votar duas vezes no mesmo termo
+    assert cluster.running[cluster.leader()].status()["term"] > term
+    for address in cluster.addresses:
+        wait_until(lambda: cluster.stock(address) == 17)
+    assert cluster.execute(cluster.addresses[0], *reserve_args("compra-1", 3))[0] == "duplicate"
+
+
+def test_a_replica_that_lost_its_disk_gets_a_snapshot_from_the_leader(cluster):
+    lost = cluster.followers()[0]
+    cluster.stop(lost)
+    for file in (cluster.folder / lost.replace(":", "-")).iterdir():
+        file.unlink()
+    leader = cluster.leader()
+    cluster.execute(leader, "replace_stock", "evt-1", 500)
+    for i in range(20):
+        cluster.execute(leader, *reserve_args(f"compra-{i}"))
+    # O log é compactado: as entradas antigas são trocadas por um snapshot, e já não há como as repetir
+    node = cluster.running[leader]
+    node.forceLogCompaction()
+    wait_until(lambda: node.getStatus()["log_len"] < 5)
+
+    cluster.start(lost)
+
+    wait_until(lambda: cluster.stock(lost) == 480)
+    assert cluster.execute(lost, *reserve_args("compra-3"))[0] == "duplicate"
+
+
+@pytest.mark.parametrize("command, repeated", [("reserve", True), ("release", True), ("replace_stock", False)])
+def test_only_idempotent_commands_are_repeated_when_the_leader_changes(cluster, monkeypatch, command, repeated):
+    # A resposta perde-se com a mudança de líder, mas o comando pode ter sido confirmado. Repetir uma reserva
+    # não desconta duas vezes; repetir o replace_stock apagava as reservas feitas entre as duas tentativas
+    leader = cluster.leader()
+    cluster.execute(leader, "replace_stock", "evt-1", 20)
+    cluster.execute(leader, *reserve_args("compra-0", 5))
+    node, attempts = cluster.running[leader], []
+    apply = node._apply
+
+    def lose_the_first_answer(name, args, callback):
+        attempts.append(name)
+        if len(attempts) == 1:
+            callback(None, raft.FAIL_REASON.LEADER_CHANGED)
+        else:
+            apply(name, args, callback=callback)
+
+    monkeypatch.setattr(node, "_apply", lose_the_first_answer)
+    args = {"reserve": reserve_args("compra-1"), "release": ("release", "compra-0", main.now_iso()),
+            "replace_stock": ("replace_stock", "evt-1", 20)}[command]
+
+    if repeated:
+        cluster.execute(leader, *args)
+    else:
+        with pytest.raises(raft.NoQuorumError):
+            cluster.execute(leader, *args)
+
+    assert len(attempts) == (2 if repeated else 1)

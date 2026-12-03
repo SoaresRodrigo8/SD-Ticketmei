@@ -13,10 +13,21 @@ Como uma reserva é feita:
        em memória. A réplica que recebeu o pedido responde com o resultado que obteve.
 Como as três começam iguais e aplicam os mesmos comandos pela mesma ordem, ficam iguais. Não há overbooking
 porque a ordem é uma só: a reserva do último bilhete está no log antes ou depois da outra, nunca ao lado.
+
+Quando o líder morre, os seguidores deixam de receber os sinais dele (HEARTBEAT_SECONDS) e um deles
+candidata-se ao fim de um tempo aleatório (ELECTION_SECONDS), para não se candidatarem os dois ao mesmo
+tempo. Só ganha quem tiver todas as entradas confirmadas, por isso nenhuma venda se perde. Durante a eleição
+os comandos esperam pelo líder novo; se não houver um a tempo (por exemplo, com uma só réplica viva), a
+resposta é 503 e nada é vendido: prefere-se a consistência à disponibilidade.
+
+Disco: cada réplica guarda o log, o termo e o voto (raft.journal). Sem isso, uma réplica reiniciada podia
+votar duas vezes no mesmo termo e eleger um líder sem as últimas vendas. De tempos a tempos o log é trocado
+por um snapshot do stock (raft.snapshot), que também é o que recebe uma réplica que perdeu o disco.
 """
 
 import asyncio
 import logging
+import pickle
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -26,7 +37,22 @@ from pysyncobj import FAIL_REASON, SyncObj, SyncObjConf, replicated
 
 logger = logging.getLogger("inventory.raft")
 
+# O líder dá sinal de 50 em 50 ms. Um seguidor que não o ouça durante 0,3 a 0,7 s (ao acaso) candidata-se.
+HEARTBEAT_SECONDS = 0.05
+ELECTION_SECONDS = (0.3, 0.7)
+# Quanto tempo um pedido espera pela maioria (ou por um líder novo): menos do que o 1 s do Order
+COMMIT_TIMEOUT_SECONDS = 0.9
+# Repetir este comando apagava as reservas feitas entre as duas tentativas. Os outros são idempotentes.
+NOT_REPEATABLE = {"replace_stock"}
+
 ROLES = ("follower", "candidate", "leader")  # a numeração do PySyncObj
+
+
+class NoQuorumError(Exception):
+    """
+    O comando não foi confirmado a tempo pela maioria das réplicas. Não se sabe se ainda o será: quem pediu tem
+    de repetir com o mesmo order_id, ou libertar a compra (é o que o Order faz).
+    """
 
 
 class ReplicatedDatabase(SyncObj):
@@ -35,6 +61,7 @@ class ReplicatedDatabase(SyncObj):
 
     node       endereço desta réplica ("host:porta", a porta do Raft)
     nodes      endereços de todas as réplicas, incluindo esta
+    folder     pasta do log e do snapshot (um disco por réplica)
     commands   {nome: função(conn, *args)}: têm de ser deterministas
     new_db     abre uma base de dados em memória com as tabelas criadas
     """
@@ -49,6 +76,20 @@ class ReplicatedDatabase(SyncObj):
         super().__init__(node, [other for other in nodes if other != node], SyncObjConf(
             # Responder depressa a cada pedido, em vez de juntar vários no mesmo envio (que junta ~100 ms)
             appendEntriesUseBatch=False,
+            appendEntriesPeriod=HEARTBEAT_SECONDS,
+            raftMinTimeout=ELECTION_SECONDS[0],
+            raftMaxTimeout=ELECTION_SECONDS[1],
+            # Um líder que deixe de ouvir a maioria (rede partida) demite-se, para não haver dois
+            leaderFallbackTimeout=2.0,
+            # Um pod que volta tem outro IP: tentar a cada segundo e perguntar sempre ao DNS (a biblioteca
+            # guardava o IP antigo durante 10 minutos)
+            connectionRetryTime=1.0,
+            dnsCacheTime=0.0,
+            dnsFailCacheTime=0.0,
+            journalFile=str(folder / "raft.journal"),
+            fullDumpFile=str(folder / "raft.snapshot"),
+            serializer=self._save_snapshot,
+            deserializer=self._load_snapshot,
         ))
 
     @replicated
@@ -65,18 +106,52 @@ class ReplicatedDatabase(SyncObj):
             except Exception as exc:
                 return exc
 
+    def _save_snapshot(self, path: str, raft_state: tuple) -> None:
+        with self.lock:
+            stock = self.db.serialize()
+        with open(path, "wb") as file:
+            pickle.dump((stock, raft_state), file)
+
+    def _load_snapshot(self, path: str) -> tuple:
+        with open(path, "rb") as file:
+            stock, raft_state = pickle.load(file)
+        db = self.new_db()
+        db.deserialize(stock)
+        with self.lock:
+            self.db.close()
+            self.db = db
+        return raft_state
+
     async def execute(self, command: str, *args):
-        """Replica um comando e devolve o resultado dele, depois de confirmado pela maioria."""
+        """
+        Replica um comando e devolve o resultado dele, depois de confirmado pela maioria.
+
+        Se o líder mudar a meio, o comando pode ter-se perdido: repete-se até ao fim do tempo. É seguro porque
+        são idempotentes: a mesma compra não reserva nem liberta duas vezes (menos os de NOT_REPEATABLE).
+        """
         loop = asyncio.get_running_loop()
-        done = loop.create_future()
-        self._apply(command, args, callback=lambda result, error: loop.call_soon_threadsafe(
-            done.set_result, (result, error)))
-        result, error = await done
-        if error != FAIL_REASON.SUCCESS:
-            raise RuntimeError(f"Raft: erro {error}")
-        if isinstance(result, Exception):
-            raise result
-        return result
+        deadline = loop.time() + COMMIT_TIMEOUT_SECONDS
+        while loop.time() < deadline:
+            done = loop.create_future()
+
+            def finish(result, error, done=done):
+                if not done.done():  # o pedido já desistiu (timeout)
+                    done.set_result((result, error))
+
+            self._apply(command, args, callback=lambda *outcome, finish=finish: loop.call_soon_threadsafe(
+                finish, *outcome))
+            try:
+                result, error = await asyncio.wait_for(done, deadline - loop.time())
+            except TimeoutError:
+                break
+            if error == FAIL_REASON.SUCCESS:
+                if isinstance(result, Exception):
+                    raise result
+                return result
+            if command in NOT_REPEATABLE:
+                break
+            await asyncio.sleep(HEARTBEAT_SECONDS)
+        raise NoQuorumError(f"{command}: sem confirmação da maioria")
 
     def read(self, query: Callable, *args):
         """Lê a cópia desta réplica. Num seguidor pode estar atrasada uns milissegundos."""
