@@ -42,6 +42,8 @@ from pathlib import Path
 
 from prometheus_client import Gauge, Histogram
 from pysyncobj import FAIL_REASON, SyncObj, SyncObjConf, replicated
+from pysyncobj.tcp_connection import CONNECTION_STATE
+from pysyncobj.transport import TCPTransport
 
 logger = logging.getLogger("inventory.raft")
 
@@ -50,7 +52,11 @@ HEARTBEAT_SECONDS = 0.05
 ELECTION_SECONDS = (0.3, 0.7)
 # Uma réplica acabada de arrancar dá mais tempo ao líder para a encontrar. Se se candidatasse logo, pedia votos
 # com um termo maior e deitava abaixo um líder saudável (o PySyncObj não tem "pre-vote").
-STARTUP_SECONDS = (2.5, 3.4)
+STARTUP_SECONDS = (2.5, 3.0)
+# Uma ligação sem receber nada durante este tempo está morta. Uma que não se estabeleça em 0,5 s é abandonada.
+CONNECTION_TIMEOUT_SECONDS = 3.0
+CONNECT_TIMEOUT_SECONDS = 0.5
+PING_SECONDS = 1.0
 # Quanto tempo um pedido espera pela maioria (ou por um líder novo): menos do que o 1 s do Order
 COMMIT_TIMEOUT_SECONDS = 0.9
 # Repetir este comando apagava as reservas feitas entre as duas tentativas. Os outros são idempotentes.
@@ -75,6 +81,33 @@ class NoQuorumError(Exception):
     O comando não foi confirmado a tempo pela maioria das réplicas. Não se sabe se ainda o será: quem pediu tem
     de repetir com o mesmo order_id, ou libertar a compra (é o que o Order faz).
     """
+
+
+class Transport(TCPTransport):
+    """As ligações TCP entre as réplicas, com duas coisas que faltam à biblioteca e que atrasavam as eleições."""
+
+    def __init__(self, *args):
+        self._nextPing = 0.0
+        super().__init__(*args)
+
+    def _onTick(self):
+        # Os seguidores não falam entre si enquanto há líder, e a biblioteca corta uma ligação parada quando a
+        # vai usar: o primeiro pedido de voto perdia-se. Um "ping" por segundo mantém-nas vivas, e é também
+        # assim que se nota uma réplica que morreu sem fechar a ligação. O Raft ignora esta mensagem.
+        super()._onTick()
+        if time.monotonic() >= self._nextPing:
+            self._nextPing = time.monotonic() + PING_SECONDS
+            for node in list(self._nodes):
+                self.send(node, {"type": "ping"})
+
+    def _connectIfNecessarySingle(self, node):
+        # Ligar a um pod que acabou de morrer pode ficar sem resposta nenhuma, e a biblioteca esperava pelo
+        # sistema operativo (até 2 minutos) sem tentar outra vez
+        connection = self._connections.get(node)
+        if (connection is not None and connection.state == CONNECTION_STATE.CONNECTING
+                and time.monotonic() - self._lastConnectAttempt[node] > CONNECT_TIMEOUT_SECONDS):
+            connection.disconnect()
+        return super()._connectIfNecessarySingle(node)
 
 
 class ReplicatedDatabase(SyncObj):
@@ -105,6 +138,7 @@ class ReplicatedDatabase(SyncObj):
             onReady=self._on_ready,
             # Um líder que deixe de ouvir a maioria (rede partida) demite-se, para não haver dois
             leaderFallbackTimeout=2.0,
+            connectionTimeout=CONNECTION_TIMEOUT_SECONDS,
             connectionRetryTime=0.5,
             # A biblioteca guardava o IP de cada réplica durante 10 minutos
             dnsCacheTime=1.0,
@@ -115,7 +149,7 @@ class ReplicatedDatabase(SyncObj):
             deserializer=self._load_snapshot,
             onStateChanged=lambda old, new: logger.info("Raft: %s passou de %s a %s (termo %d)", node, ROLES[old],
                                                         ROLES[new], self.raftCurrentTerm),
-        ))
+        ), transportClass=Transport)
         # Lidos em cada scrape do Prometheus
         IS_LEADER.labels(node=node).set_function(self._isLeader)
         CURRENT_TERM.labels(node=node).set_function(lambda: self.raftCurrentTerm)

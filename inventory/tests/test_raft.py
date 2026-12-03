@@ -146,6 +146,23 @@ def test_when_the_leader_dies_another_takes_over_with_the_same_stock(cluster):
     assert cluster.execute(new_leader, *reserve_args("compra-2", 1))[1].available_tickets == 16
 
 
+def test_the_first_vote_request_is_not_lost_after_a_quiet_period(cluster):
+    # Os dois seguidores não têm nada para dizer um ao outro enquanto há líder. A biblioteca corta uma ligação
+    # parada há mais de connectionTimeout quando a vai usar: perdia-se o pedido de voto, e a eleição precisava
+    # sempre de uma segunda volta
+    leader = cluster.leader()
+    first, last = (cluster.running[address] for address in cluster.followers())
+    first.conf.raftMinTimeout, first.conf.raftMaxTimeout = 0.3, 0.31  # este candidata-se sempre primeiro
+    last.conf.raftMinTimeout, last.conf.raftMaxTimeout = 1.5, 1.6
+    time.sleep(first.conf.connectionTimeout + 0.5)
+    term = first.status()["term"]
+
+    cluster.stop(leader)
+
+    assert cluster.leader() == first.status()["node"]
+    assert first.status()["term"] == term + 1
+
+
 def test_killing_the_leader_under_load_never_sells_too_much_nor_loses_a_sale(cluster):
     # Cada cliente insiste com o mesmo order_id até ter uma resposta, como o Order e o k6. No fim, as compras
     # com resposta 200 têm de ser exatamente as que estão registadas nas réplicas que sobraram.
