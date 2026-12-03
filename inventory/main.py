@@ -191,6 +191,15 @@ def open_database(path: Path, journal_mode: str = "WAL") -> sqlite3.Connection:
     return conn
 
 
+def open_memory_database() -> sqlite3.Connection:
+    """A cópia do stock de uma réplica Raft (raft.py). Duas threads usam-na, protegida por um lock."""
+    conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute(SCHEMA)
+    conn.execute(RESERVATIONS_SCHEMA)
+    return conn
+
+
 @contextmanager
 def transaction(conn: sqlite3.Connection):
     """Os comandos dentro do bloco ficam todos gravados, ou nenhum (se houver um erro ou o processo morrer)."""
