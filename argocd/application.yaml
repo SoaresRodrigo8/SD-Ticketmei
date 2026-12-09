@@ -16,7 +16,7 @@ spec:
 
   # De onde vem a configuração: pasta k8s/ do ramo main do repositório
   source:
-    repoURL: https://github.com/JoaoPSVieira/SD-Ticketmei.git
+    repoURL: https://github.com/SoaresRodrigo8/SD-Ticketmei.git
     targetRevision: main
     path: k8s
     directory:

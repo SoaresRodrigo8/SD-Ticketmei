@@ -11,11 +11,11 @@ $ErrorActionPreference = "Stop"
 $services = @("catalog", "api-gateway", "order", "notification", "payment", "inventory")
 
 foreach ($service in $services) {
-    $image = "ghcr.io/joaopsvieira/ticketmei-${service}:local"
+    $image = "ghcr.io/soaresrodrigo8/ticketmei-${service}:local"
     Write-Host "==> $image" -ForegroundColor Cyan
     docker build -t $image "./$service"
     if ($LASTEXITCODE -ne 0) { throw "Falhou a construção da imagem de $service" }
 }
 
 Write-Host "Imagens prontas:" -ForegroundColor Green
-docker images "ghcr.io/joaopsvieira/ticketmei-*"
+docker images "ghcr.io/soaresrodrigo8/ticketmei-*"

@@ -6,7 +6,7 @@
 # Só toca na linha "image:" da imagem do próprio serviço (ver docs/CONTRATO-FASE3.md).
 set -euo pipefail
 
-REGISTRY="${REGISTRY:-ghcr.io/joaopsvieira/ticketmei}"
+REGISTRY="${REGISTRY:-ghcr.io/soaresrodrigo8/ticketmei}"
 BRANCH="${BRANCH:-main}"
 
 summary=""

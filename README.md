@@ -1,7 +1,7 @@
 # TicketMEI
 
-[![CI](https://github.com/JoaoPSVieira/SD-Ticketmei/actions/workflows/ci.yml/badge.svg)](https://github.com/JoaoPSVieira/SD-Ticketmei/actions/workflows/ci.yml)
-[![CD](https://github.com/JoaoPSVieira/SD-Ticketmei/actions/workflows/cd.yml/badge.svg)](https://github.com/JoaoPSVieira/SD-Ticketmei/actions/workflows/cd.yml)
+[![CI](https://github.com/SoaresRodrigo8/SD-Ticketmei/actions/workflows/ci.yml/badge.svg)](https://github.com/SoaresRodrigo8/SD-Ticketmei/actions/workflows/ci.yml)
+[![CD](https://github.com/SoaresRodrigo8/SD-Ticketmei/actions/workflows/cd.yml/badge.svg)](https://github.com/SoaresRodrigo8/SD-Ticketmei/actions/workflows/cd.yml)
 
 Plataforma eletrónica de venda de bilhetes para eventos, baseada em microsserviços.
 Projeto da unidade curricular de **Sistemas Distribuídos** — Mestrado em Engenharia Informática, Universidade da Madeira, 2026/2027.
@@ -706,7 +706,7 @@ Para mudar um dashboard ou um alvo do Prometheus, altera-se o ficheiro original,
 ```
 push no main ─► CD (.github/workflows/cd.yml)
                  1. plano: que serviços têm código novo?
-                 2. imagens: docker build + push para ghcr.io/joaopsvieira/ticketmei-<serviço>:<sha>
+                 2. imagens: docker build + push para ghcr.io/soaresrodrigo8/ticketmei-<serviço>:<sha>
                  3. manifestos: muda a tag em k8s/<serviço>.yaml e faz commit no main
                                         │
                                         ▼
