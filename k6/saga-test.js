@@ -19,8 +19,7 @@ import { Counter, Trend } from 'k6/metrics';
 // Latências no resumo do k6: duracao_confirmada, duracao_sem_bilhetes e duracao_compensada, por cenário.
 // No Grafana: saga_duration_seconds{outcome} (dashboard TicketMei - Sagas).
 //
-// Correr no cluster local (com o resto parado):   .\k8s-tools\k6.ps1 sagas
-// Correr no Docker Compose:                       docker compose run --rm k6 run saga-test.js
+// Correr no cluster local (com o resto parado): .\k8s-tools\k6.ps1 sagas
 
 const ORDER_URL = __ENV.ORDER_URL || 'http://order:8002';
 const PAYMENT_URL = __ENV.PAYMENT_URL || 'http://payment:8004';
@@ -101,8 +100,21 @@ function available(event_id) {
   return http.get(`${INVENTORY_URL}/inventory/${event_id}`).json('available_tickets');
 }
 
+// Um teste anterior pode ter deixado o circuito do Payment aberto ou semiaberto. Semiaberto só deixa passar
+// uma compra de teste e as outras levam 503, o que estragava a corrida (21 compras compensadas numa execução).
+// Compra até ter um 201: esse pagamento fecha o circuito (aberto, espera os 15 s até à compra de teste).
+function closeCircuit() {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const order = { customer_id: 'saga-preparacao', customer_email: 'saga@exemplo.pt', event_id: 'evt-101', quantity: 1 };
+    if (post(`${ORDER_URL}/orders`, order, 'POST /orders (fechar o circuito)').status === 201) return;
+    sleep(1);
+  }
+  throw new Error('o circuito do Payment não fechou em 30 s');
+}
+
 export function setup() {
   setFaults(0);
+  closeCircuit();
   setStock(RACE_EVENT, RACE_STOCK);
   setStock(COMPENSATION_EVENT, COMPENSATION_STOCK);
   return snapshot();
@@ -185,4 +197,5 @@ export function teardown(before) {
   });
 
   setStock(RACE_EVENT, RACE_EVENT_CAPACITY);
+  closeCircuit(); // o sistema fica pronto para usar (por exemplo, na demonstração)
 }
