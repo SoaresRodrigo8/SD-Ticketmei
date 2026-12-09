@@ -16,11 +16,11 @@ Projeto da unidade curricular de **Sistemas Distribuídos** — Mestrado em Enge
 
 ## Estado das fases
 
-| Fase | Prazo      | Conteúdo                                                         | Estado                          |
-| ---- | ---------- | ----------------------------------------------------------------- | ------------------------------- |
+| Fase | Prazo      | Conteúdo                                                         | Estado                                                                                 |
+| ---- | ---------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | 1    | 21/10/2026 | API Gateway + Catalog, Docker Compose, Prometheus, Grafana        | Concluída (o p95 < 200 ms foi cumprido na fase 2, com vários processos por serviço) |
-| 2    | 28/10/2026 | Order + Notification, RabbitMQ                                    | Concluída                      |
-| 3    | 04/11/2026 | Kubernetes, GitHub Actions + GHCR, ArgoCD, rate limiter com Redis | Concluída                       |
+| 2    | 28/10/2026 | Order + Notification, RabbitMQ                                    | Concluída                                                                             |
+| 3    | 04/11/2026 | Kubernetes, GitHub Actions + GHCR, ArgoCD, rate limiter com Redis | Concluída                                                                             |
 
 ## Arquitetura (Fases 1 e 2)
 
@@ -160,14 +160,14 @@ Configuração (variáveis de ambiente):
 
 ### Order (porta 8002)
 
-| Método | Endpoint         | Descrição                                                                             |
-| ------- | ---------------- | --------------------------------------------------------------------------------------- |
-| POST    | `/orders`      | Cria uma compra (Saga: reservar, cobrar, confirmar); se for paga, fica `CONFIRMED` e é publicada a mensagem `OrderCreated` no RabbitMQ |
-| GET     | `/orders/stats` | Contagens das compras e das sagas por estado (para validar os testes k6)              |
-| GET     | `/orders/{id}` | Detalhes de uma compra (404 se não existir)                                            |
-| GET     | `/health`      | Estado do serviço, da ligação ao RabbitMQ, do circuito do Payment (`CLOSED`, `OPEN`, `HALF_OPEN` ou `disabled`) e se o Inventory está ligado (`enabled` ou `disabled`) |
-| GET     | `/metrics`     | Métricas no formato Prometheus                                                         |
-| GET     | `/docs`        | Documentação interativa da API (Swagger UI)                                           |
+| Método | Endpoint          | Descrição                                                                                                                                                                            |
+| ------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST    | `/orders`       | Cria uma compra (Saga: reservar, cobrar, confirmar); se for paga, fica `CONFIRMED` e é publicada a mensagem `OrderCreated` no RabbitMQ                                            |
+| GET     | `/orders/stats` | Contagens das compras e das sagas por estado (para validar os testes k6)                                                                                                               |
+| GET     | `/orders/{id}`  | Detalhes de uma compra (404 se não existir)                                                                                                                                           |
+| GET     | `/health`       | Estado do serviço, da ligação ao RabbitMQ, do circuito do Payment (`CLOSED`, `OPEN`, `HALF_OPEN` ou `disabled`) e se o Inventory está ligado (`enabled` ou `disabled`) |
+| GET     | `/metrics`      | Métricas no formato Prometheus                                                                                                                                                        |
+| GET     | `/docs`         | Documentação interativa da API (Swagger UI)                                                                                                                                          |
 
 Pedido `POST /orders`:
 
@@ -175,14 +175,14 @@ Pedido `POST /orders`:
 {"customer_id": "cliente-1", "customer_email": "ana@exemplo.pt", "event_id": "evt-101", "quantity": 2}
 ```
 
-| Resposta          | Quando                                                                                                                                                                              |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `201 Created`   | Compra reservada, paga e `CONFIRMED`. O corpo tem a compra (`id`, `total_amount`, `status`, `created_at`, ...) e o cabeçalho `Location: /orders/{id}`. |
-| `409`           | Sem bilhetes suficientes: `{"error": "Not enough tickets", "order_id": ...}`, compra `FAILED`, sem cobrar                                                                     |
-| `422`           | Campos em falta ou inválidos, email inválido, `quantity` fora de 1–4 (RF2), evento inexistente, ou evento sem stock no Inventory                                               |
-| `502`           | O Catalog falhou (não foi possível obter o preço), ou o pagamento falhou em todas as tentativas: `{"error": "Payment failed", ...}`, bilhetes libertados, compra `CANCELLED` |
-| `503`           | O circuito do Payment está aberto: `{"error": "Payment system unavailable, try again later"}`, bilhetes libertados, compra `CANCELLED`, sem chamar o Payment; ou o Inventory está indisponível: `{"error": "Inventory unavailable, try again later", ...}`, compra `FAILED` |
-| `504`           | O Catalog não respondeu a tempo                                                                                                                                                  |
+| Resposta        | Quando                                                                                                                                                                                                                                                                                 |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `201 Created` | Compra reservada, paga e `CONFIRMED`. O corpo tem a compra (`id`, `total_amount`, `status`, `created_at`, ...) e o cabeçalho `Location: /orders/{id}`.                                                                                                                    |
+| `409`         | Sem bilhetes suficientes: `{"error": "Not enough tickets", "order_id": ...}`, compra `FAILED`, sem cobrar                                                                                                                                                                          |
+| `422`         | Campos em falta ou inválidos, email inválido, `quantity` fora de 1–4 (RF2), evento inexistente, ou evento sem stock no Inventory                                                                                                                                                  |
+| `502`         | O Catalog falhou (não foi possível obter o preço), ou o pagamento falhou em todas as tentativas: `{"error": "Payment failed", ...}`, bilhetes libertados, compra `CANCELLED`                                                                                                    |
+| `503`         | O circuito do Payment está aberto: `{"error": "Payment system unavailable, try again later"}`, bilhetes libertados, compra `CANCELLED`, sem chamar o Payment; ou o Inventory está indisponível: `{"error": "Inventory unavailable, try again later", ...}`, compra `FAILED` |
+| `504`         | O Catalog não respondeu a tempo                                                                                                                                                                                                                                                       |
 
 Enquanto o Inventory não estiver no sistema (`INVENTORY_URL` vazio), não há reserva nem nada a libertar: um pagamento falhado deixa a compra `FAILED` (como na Fase 1).
 
@@ -192,39 +192,39 @@ Se o RabbitMQ estiver em baixo, a compra paga continua `CONFIRMED` (201): só o 
 
 Cada tentativa de pagamento passa pelo *circuit breaker* (`order/circuit_breaker.py`). Com o circuito **fechado** as chamadas passam; ao fim de `CB_FAILURE_THRESHOLD` falhas seguidas (5xx, timeout ou erro de ligação) o circuito **abre** e o Order responde logo 503, sem chamar o Payment (*fail-fast*). Passados `CB_OPEN_SECONDS`, fica **semiaberto** e deixa passar uma chamada de teste: se correr bem fecha, se falhar volta a abrir. Entre tentativas o Order espera um tempo aleatório (*full jitter*), e deixa de tentar assim que o circuito abre. O Order corre com um só processo, porque cada processo teria o seu circuito.
 
-| Variável                     | Valor     | Descrição                                                                 |
-| ---------------------------- | --------- | ------------------------------------------------------------------------- |
-| `PAYMENT_URL`                | `http://payment:8004` (compose e `k8s/`) | Endereço do Payment. Vazio: compras confirmadas sem pagamento |
-| `PAYMENT_TIMEOUT_SECONDS`    | `1`       | Tempo máximo de cada tentativa. Mais lento do que isto conta como falha   |
-| `PAYMENT_RETRY_ATTEMPTS`     | `3`       | Tentativas no total (1 = sem retry)                                       |
-| `PAYMENT_RETRY_BASE_SECONDS` | `0.1`     | Base do intervalo aleatório entre tentativas (0,1 s, 0,2 s, 0,4 s, ...)   |
-| `CB_FAILURE_THRESHOLD`       | `5`       | Falhas seguidas que abrem o circuito                                       |
-| `CB_OPEN_SECONDS`            | `15`      | Tempo com o circuito aberto até à chamada de teste                         |
-| `CB_HALF_OPEN_MAX_CALLS`     | `1`       | Chamadas de teste no estado semiaberto                                     |
+| Variável                      | Valor                                        | Descrição                                                              |
+| ------------------------------ | -------------------------------------------- | ------------------------------------------------------------------------ |
+| `PAYMENT_URL`                | `http://payment:8004` (compose e `k8s/`) | Endereço do Payment. Vazio: compras confirmadas sem pagamento           |
+| `PAYMENT_TIMEOUT_SECONDS`    | `1`                                        | Tempo máximo de cada tentativa. Mais lento do que isto conta como falha |
+| `PAYMENT_RETRY_ATTEMPTS`     | `3`                                        | Tentativas no total (1 = sem retry)                                      |
+| `PAYMENT_RETRY_BASE_SECONDS` | `0.1`                                      | Base do intervalo aleatório entre tentativas (0,1 s, 0,2 s, 0,4 s, ...) |
+| `CB_FAILURE_THRESHOLD`       | `5`                                        | Falhas seguidas que abrem o circuito                                     |
+| `CB_OPEN_SECONDS`            | `15`                                       | Tempo com o circuito aberto até à chamada de teste                     |
+| `CB_HALF_OPEN_MAX_CALLS`     | `1`                                        | Chamadas de teste no estado semiaberto                                   |
 
 #### Saga orquestrada (reservar → cobrar → confirmar)
 
 Cada compra é uma **Saga orquestrada pelo Order** (`order/saga.py`): o Order decide a ordem dos passos e, se um falhar, desfaz os anteriores. O Inventory e o Payment só recebem pedidos normais e não sabem que a saga existe.
 
-| Passo | Pedido | Se falhar |
-| --- | --- | --- |
-| 1. Reservar | `POST /inventory/reserve` | Sem bilhetes (409) ou evento sem stock (404): compra `FAILED`, nada a desfazer. Inventory indisponível: compra `FAILED` e liberta por segurança (a resposta da reserva pode ter-se perdido) |
-| 2. Cobrar | `POST /payments`, pelo circuit breaker | **Compensação:** `POST /inventory/release`, com até `COMPENSATION_RETRY_ATTEMPTS` tentativas e espera aleatória entre elas; compra `CANCELLED` |
-| 3. Confirmar | — (no Order) | — |
+| Passo        | Pedido                                   | Se falhar                                                                                                                                                                                         |
+| ------------ | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Reservar  | `POST /inventory/reserve`              | Sem bilhetes (409) ou evento sem stock (404): compra `FAILED`, nada a desfazer. Inventory indisponível: compra `FAILED` e liberta por segurança (a resposta da reserva pode ter-se perdido) |
+| 2. Cobrar    | `POST /payments`, pelo circuit breaker | **Compensação:** `POST /inventory/release`, com até `COMPENSATION_RETRY_ATTEMPTS` tentativas e espera aleatória entre elas; compra `CANCELLED`                                    |
+| 3. Confirmar | — (no Order)                            | —                                                                                                                                                                                                |
 
 - **Registo:** cada saga tem uma linha na tabela `sagas` (no mesmo SQLite das compras), gravada antes e depois de cada passo: o passo em que vai, se já reservou, se já pagou, o resultado e o erro.
 - **Compensação que falha:** se o Inventory não responder a nenhuma tentativa, a compra fica `CANCELLED` (não foi cobrada), a saga fica `COMPENSATION_FAILED` e o Order volta a tentar a libertação em segundo plano, de `SAGA_RECOVERY_SECONDS` em `SAGA_RECOVERY_SECONDS`.
 - **Recuperação no arranque:** se o Order parar a meio de uma saga, no arranque seguinte termina-a para a frente se já tinha pago (`CONFIRMED`), ou desfaz para trás se ainda não (liberta os bilhetes).
 - **Idempotência:** o Inventory e o Payment tratam um pedido repetido com o mesmo `order_id` como o mesmo pedido, por isso repetir uma reserva, um pagamento ou uma libertação nunca desconta, cobra ou repõe duas vezes. Uma libertação de uma compra sem reserva fica registada no Inventory, para uma reserva atrasada dessa compra ser recusada.
 
-| Variável                          | Valor  | Descrição                                                                 |
-| --------------------------------- | ------ | ------------------------------------------------------------------------- |
-| `INVENTORY_URL`                   | vazio (até haver Inventory) | Endereço do Inventory (`http://inventory:8005`). Vazio: sem passo de reserva |
-| `INVENTORY_TIMEOUT_SECONDS`       | `1`    | Tempo máximo de cada pedido ao Inventory                                  |
-| `COMPENSATION_RETRY_ATTEMPTS`     | `3`    | Tentativas da libertação dos bilhetes durante o pedido                    |
-| `COMPENSATION_RETRY_BASE_SECONDS` | `0.1`  | Base do intervalo aleatório entre essas tentativas                        |
-| `SAGA_RECOVERY_SECONDS`           | `10`   | De quanto em quanto tempo o Order volta a tentar as libertações que falharam (0 desliga) |
-| `SQLITE_JOURNAL_MODE`             | `WAL`  | `DELETE` no cluster global, porque o disco é NFS                          |
+| Variável                           | Valor                        | Descrição                                                                                |
+| ----------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------ |
+| `INVENTORY_URL`                   | vazio (até haver Inventory) | Endereço do Inventory (`http://inventory:8005`). Vazio: sem passo de reserva            |
+| `INVENTORY_TIMEOUT_SECONDS`       | `1`                        | Tempo máximo de cada pedido ao Inventory                                                  |
+| `COMPENSATION_RETRY_ATTEMPTS`     | `3`                        | Tentativas da libertação dos bilhetes durante o pedido                                   |
+| `COMPENSATION_RETRY_BASE_SECONDS` | `0.1`                      | Base do intervalo aleatório entre essas tentativas                                        |
+| `SAGA_RECOVERY_SECONDS`           | `10`                       | De quanto em quanto tempo o Order volta a tentar as libertações que falharam (0 desliga) |
+| `SQLITE_JOURNAL_MODE`             | `WAL`                      | `DELETE` no cluster global, porque o disco é NFS                                        |
 
 O preço vem sempre do Catalog (`total_amount = price_eur × quantity`) e nunca do cliente. As compras ficam numa base de dados SQLite própria do Order, guardada num volume do Docker.
 
@@ -237,44 +237,44 @@ Não tem endpoints de negócio: consome as mensagens `OrderCreated` da fila `ord
 | GET     | `/health`  | Estado do serviço e da ligação ao RabbitMQ |
 | GET     | `/metrics` | Métricas no formato Prometheus               |
 
-| Variável                     | Por omissão | Descrição                                                                 |
-| ----------------------------- | ------------ | --------------------------------------------------------------------------- |
-| `PREFETCH_COUNT`            | `10`       | Mensagens processadas em paralelo (~100 notificações/s)                   |
-| `NOTIFICATION_FAILURE_RATE` | `0`        | Percentagem de envios que falham de propósito (0 a 1), para demonstração |
-| `RABBITMQ_URL`              | `amqp://ticketmei:ticketmei@localhost:5672/` | Endereço do RabbitMQ no cluster local e no compose |
-| `RABBITMQ_HOST`, `RABBITMQ_VHOST`, `RABBITMQ_USER`, `RABBITMQ_PASSWORD` | — | Cluster global (RabbitMQ partilhado, um vhost por grupo). Se `RABBITMQ_HOST` estiver definido, o endereço é `amqp://USER:PASSWORD@HOST:5672/<vhost codificado>` (`/grupoXX` → `%2FgrupoXX`) e o `RABBITMQ_URL` é ignorado. O utilizador e a password vêm do Secret do cluster. |
+| Variável                                                                       | Por omissão                                   | Descrição                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PREFETCH_COUNT`                                                              | `10`                                         | Mensagens processadas em paralelo (~100 notificações/s)                                                                                                                                                                                                                                     |
+| `NOTIFICATION_FAILURE_RATE`                                                   | `0`                                          | Percentagem de envios que falham de propósito (0 a 1), para demonstração                                                                                                                                                                                                                   |
+| `RABBITMQ_URL`                                                                | `amqp://ticketmei:ticketmei@localhost:5672/` | Endereço do RabbitMQ no cluster local e no compose                                                                                                                                                                                                                                           |
+| `RABBITMQ_HOST`, `RABBITMQ_VHOST`, `RABBITMQ_USER`, `RABBITMQ_PASSWORD` | —                                             | Cluster global (RabbitMQ partilhado, um vhost por grupo). Se `RABBITMQ_HOST` estiver definido, o endereço é `amqp://USER:PASSWORD@HOST:5672/<vhost codificado>` (`/grupoXX` → `%2FgrupoXX`) e o `RABBITMQ_URL` é ignorado. O utilizador e a password vêm do Secret do cluster. |
 
 ### Payment (porta 8004)
 
 Simula o sistema de pagamentos que cobra as compras (Parte II). Não é exposto pelo Gateway: só o Order o chama, dentro do circuit breaker. Tem falhas e latência configuráveis em tempo real, para testar o circuit breaker.
 
-| Método | Endpoint                       | Descrição                                                                                                  |
-| ------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| POST    | `/payments`                  | Processa o pagamento de uma compra: `{"order_id": "...", "amount": 170.0}`                                  |
+| Método | Endpoint                       | Descrição                                                                                                            |
+| ------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| POST    | `/payments`                  | Processa o pagamento de uma compra: `{"order_id": "...", "amount": 170.0}`                                           |
 | POST    | `/payments/configure-faults` | Muda as falhas injetadas: `{"error_rate": 0.8}`, `{"latency_seconds": 10}` ou os dois. Só muda os campos enviados |
-| GET     | `/payments/configure-faults` | Configuração atual das falhas                                                                               |
-| GET     | `/payments/stats`            | Pagamentos por estado: `{"SUCCESS": n, "FAILED": n}` (usado na validação do teste das sagas)              |
-| GET     | `/payments/{id}`             | Um pagamento (404 se não existir)                                                                          |
-| GET     | `/health`, `/metrics`      | Estado do serviço e métricas no formato Prometheus                                                        |
-| GET     | `/docs`                      | Documentação interativa da API (Swagger UI)                                                                |
+| GET     | `/payments/configure-faults` | Configuração atual das falhas                                                                                        |
+| GET     | `/payments/stats`            | Pagamentos por estado: `{"SUCCESS": n, "FAILED": n}` (usado na validação do teste das sagas)                       |
+| GET     | `/payments/{id}`             | Um pagamento (404 se não existir)                                                                                     |
+| GET     | `/health`, `/metrics`      | Estado do serviço e métricas no formato Prometheus                                                                   |
+| GET     | `/docs`                      | Documentação interativa da API (Swagger UI)                                                                          |
 
-| Resposta de `POST /payments` | Quando                                                                                                             |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `201 Created`                | Pagamento `SUCCESS`. Corpo: `id`, `order_id`, `amount`, `status`, `processed_at`; cabeçalho `Location`          |
-| `200 OK`                     | A compra já estava paga: devolve o mesmo pagamento sem cobrar outra vez (idempotência pelo `order_id`)          |
-| `500`                        | Falha injetada: `{"error": "Payment failed", "status": "FAILED"}`. A tentativa fica gravada como `FAILED`        |
+| Resposta de `POST /payments` | Quando                                                                                                                                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `201 Created`                | Pagamento `SUCCESS`. Corpo: `id`, `order_id`, `amount`, `status`, `processed_at`; cabeçalho `Location`                       |
+| `200 OK`                     | A compra já estava paga: devolve o mesmo pagamento sem cobrar outra vez (idempotência pelo `order_id`)                                  |
+| `500`                        | Falha injetada: `{"error": "Payment failed", "status": "FAILED"}`. A tentativa fica gravada como `FAILED`                               |
 | `422`                        | `order_id` em falta, `amount` <= 0, ou valores fora dos limites no `configure-faults` (`error_rate` 0–1, `latency_seconds` >= 0) |
 
 - Cada pedido espera primeiro a latência configurada e só depois sorteia a falha com a taxa configurada.
 - **Idempotência:** um retry do Order depois de um timeout não cobra duas vezes. A base de dados também o garante, com um índice único que só deixa existir um pagamento `SUCCESS` por `order_id`.
 - **Um só processo:** a configuração das falhas vive na memória do processo. Com vários processos, o `configure-faults` só mudava o que recebeu o pedido, por isso o serviço recusa arrancar com `WEB_CONCURRENCY` diferente de 1. Para escalar usam-se réplicas.
 
-| Variável                    | Por omissão | Descrição                                                                    |
-| ---------------------------- | ------------ | ------------------------------------------------------------------------------ |
-| `PAYMENT_ERROR_RATE`       | `0`        | Taxa de erros no arranque (0 a 1)                                               |
-| `PAYMENT_LATENCY_SECONDS`  | `0`        | Latência no arranque, em segundos                                             |
-| `SQLITE_JOURNAL_MODE`      | `WAL`      | `WAL` no cluster local; `DELETE` no global (disco NFS)                       |
-| `WEB_CONCURRENCY`          | `1`        | Tem de ser 1                                                                    |
+| Variável                   | Por omissão | Descrição                                                |
+| --------------------------- | ------------ | ---------------------------------------------------------- |
+| `PAYMENT_ERROR_RATE`      | `0`        | Taxa de erros no arranque (0 a 1)                          |
+| `PAYMENT_LATENCY_SECONDS` | `0`        | Latência no arranque, em segundos                         |
+| `SQLITE_JOURNAL_MODE`     | `WAL`      | `WAL` no cluster local; `DELETE` no global (disco NFS) |
+| `WEB_CONCURRENCY`         | `1`        | Tem de ser 1                                               |
 
 Injetar e repor falhas (no PowerShell):
 
@@ -289,22 +289,22 @@ No cluster local: `kubectl port-forward svc/payment -n ticketmei 8004:8004`.
 
 Guarda o stock de bilhetes de cada evento (Parte II, Fase 2). O Order reserva aqui os bilhetes antes de cobrar (passo 1 da Saga) e liberta-os se o pagamento falhar (compensação). Não é exposto pelo Gateway.
 
-| Método | Endpoint                 | Descrição                                                                                                   |
-| ------- | ------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| POST    | `/inventory/reserve`   | Reserva bilhetes: `{"order_id", "event_id", "quantity"}` → `{order_id, event_id, quantity, available_tickets}` |
-| POST    | `/inventory/release`   | Liberta os bilhetes de uma compra: `{"order_id"}` → `{"released": true}` ou `{"released": false}`         |
-| GET     | `/inventory/{event_id}` | `{event_id, total_tickets, available_tickets}` (404 se o evento não tiver stock)                            |
-| POST    | `/inventory/stock`     | Define o total de um evento, repõe o disponível e apaga as reservas desse evento (prepara os testes)      |
-| GET     | `/health`              | Estado do serviço; com Raft, o papel da réplica, o líder, o termo e o índice confirmado                     |
-| GET     | `/ready`               | 200 quando a réplica tem o stock atualizado, 503 enquanto não tem                                             |
-| GET     | `/metrics`             | Métricas no formato Prometheus                                                                                |
+| Método | Endpoint                  | Descrição                                                                                                         |
+| ------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| POST    | `/inventory/reserve`    | Reserva bilhetes: `{"order_id", "event_id", "quantity"}` → `{order_id, event_id, quantity, available_tickets}` |
+| POST    | `/inventory/release`    | Liberta os bilhetes de uma compra: `{"order_id"}` → `{"released": true}` ou `{"released": false}`            |
+| GET     | `/inventory/{event_id}` | `{event_id, total_tickets, available_tickets}` (404 se o evento não tiver stock)                                 |
+| POST    | `/inventory/stock`      | Define o total de um evento, repõe o disponível e apaga as reservas desse evento (prepara os testes)              |
+| GET     | `/health`               | Estado do serviço; com Raft, o papel da réplica, o líder, o termo e o índice confirmado                         |
+| GET     | `/ready`                | 200 quando a réplica tem o stock atualizado, 503 enquanto não tem                                                 |
+| GET     | `/metrics`              | Métricas no formato Prometheus                                                                                     |
 
-| Resposta de `POST /inventory/reserve` | Quando                                                                                                        |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `200`                                  | Bilhetes reservados. Repetir a mesma compra devolve a mesma reserva sem descontar outra vez (idempotente)     |
-| `409` `{"error": "Not enough tickets"}` | Não há bilhetes suficientes; nada fica reservado                                                             |
-| `409` `{"error": "Order already released"}` | A compra já foi libertada: a libertação chegou antes desta reserva (ver abaixo); nada fica reservado    |
-| `404`                                  | O evento não tem stock definido                                                                                |
+| Resposta de `POST /inventory/reserve`                  | Quando                                                                                                                                        |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `200`                                                  | Bilhetes reservados. Repetir a mesma compra devolve a mesma reserva sem descontar outra vez (idempotente)                                     |
+| `409` `{"error": "Not enough tickets"}`              | Não há bilhetes suficientes; nada fica reservado                                                                                            |
+| `409` `{"error": "Order already released"}`          | A compra já foi libertada: a libertação chegou antes desta reserva (ver abaixo); nada fica reservado                                       |
+| `404`                                                  | O evento não tem stock definido                                                                                                              |
 | `503` `{"error": "No Raft quorum, try again later"}` | Só com Raft: a maioria das réplicas não confirmou a tempo (0,9 s). O Order trata-o como Inventory indisponível e liberta "por segurança" |
 
 - **Reserva atómica, sem overbooking:** numa só transação, `UPDATE stock SET available_tickets = available_tickets - :q WHERE event_id = :e AND available_tickets >= :q`. Se não mudar nenhuma linha, não há bilhetes. O serviço corre com um só processo (as escritas ficam em fila) e a base de dados recusa stock negativo. 200 reservas em simultâneo com 20 bilhetes dão exatamente 20.
@@ -312,12 +312,12 @@ Guarda o stock de bilhetes de cada evento (Parte II, Fase 2). O Order reserva aq
 - **Libertação antes da reserva:** se a reserva demora mais do que o timeout do Order (1 s), o Order desiste e liberta "por segurança". Se essa libertação chegar primeiro, fica registada, e a reserva atrasada é recusada com 409, para os bilhetes não ficarem presos numa compra que o Order já deu como `FAILED`.
 - **Stock inicial:** se a base de dados estiver vazia, carrega `inventory/data/stock.json` (a lotação de cada evento no Catalog). Depois vale o que está na base de dados; para voltar ao início, `docker compose down -v`.
 
-| Variável               | Por omissão | Descrição                                            |
-| ----------------------- | ------------ | ------------------------------------------------------ |
-| `SQLITE_JOURNAL_MODE` | `WAL`      | `WAL` no cluster local; `DELETE` no global (disco NFS). Não se usa com Raft |
-| `WEB_CONCURRENCY`     | `1`        | Tem de ser 1                                           |
+| Variável               | Por omissão | Descrição                                                                                                                                  |
+| ----------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SQLITE_JOURNAL_MODE` | `WAL`      | `WAL` no cluster local; `DELETE` no global (disco NFS). Não se usa com Raft                                                             |
+| `WEB_CONCURRENCY`     | `1`        | Tem de ser 1                                                                                                                                 |
 | `RAFT_NODES`          | —           | Liga o Raft: os endereços de todas as réplicas, `host:porta` separados por vírgulas. Sem ela, o serviço é uma só réplica com SQLite |
-| `RAFT_NODE`           | —           | O endereço desta réplica (tem de estar em `RAFT_NODES`) |
+| `RAFT_NODE`           | —           | O endereço desta réplica (tem de estar em `RAFT_NODES`)                                                                                  |
 
 #### Raft: três réplicas com o mesmo stock (Fase 3, opcional)
 
@@ -364,22 +364,22 @@ O smoke test do CI verifica tudo isto de uma vez (no Windows, no Git Bash): `bas
 
 O Order e o Notification comunicam só através do RabbitMQ: o Order publica na exchange `orders.exchange` e o Notification consome a fila `order_created`, ligada a essa exchange. Nenhum dos dois chama o outro diretamente.
 
-|              |                                                                                                                                        |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+|              |                                                                                                                                                                                                                       |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Exchange     | `orders.exchange`, do tipo *direct*, durável. O Order e o Notification declaram-na e ligam-lhe a fila com a routing key `order.created` (as mesmas declarações nos dois: não importa qual arranca primeiro) |
-| Fila         | `order_created`, durável. Os dois serviços declaram-na; declarar uma fila que já existe não faz nada.                            |
-| Publicação | Exchange `orders.exchange`, `routing_key="order.created"`, mensagens persistentes, `type="OrderCreated"`, `message_id` = id da compra; só depois de a compra ficar `CONFIRMED` |
-| Corpo        | JSON: `type`, `order_id`, `customer_id`, `customer_email`, `event_id`, `quantity`, `total_amount`, `status`, `created_at`        |
+| Fila         | `order_created`, durável. Os dois serviços declaram-na; declarar uma fila que já existe não faz nada.                                                                                                           |
+| Publicação | Exchange `orders.exchange`, `routing_key="order.created"`, mensagens persistentes, `type="OrderCreated"`, `message_id` = id da compra; só depois de a compra ficar `CONFIRMED`                             |
+| Corpo        | JSON: `type`, `order_id`, `customer_id`, `customer_email`, `event_id`, `quantity`, `total_amount`, `status`, `created_at`                                                                           |
 
 Garantias:
 
-| Mecanismo                               | Onde                 | O que garante                                                                                                                                                           |
-| --------------------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Fila durável + mensagens persistentes  | RabbitMQ             | As mensagens sobrevivem a um reinício do RabbitMQ                                                                                                                      |
+| Mecanismo                               | Onde                 | O que garante                                                                                                                                                                                                      |
+| --------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Fila durável + mensagens persistentes  | RabbitMQ             | As mensagens sobrevivem a um reinício do RabbitMQ                                                                                                                                                                 |
 | *Publisher confirms*                  | Order                | O Order só considera a mensagem publicada depois de o RabbitMQ confirmar que a guardou. Se a publicação falhar, a compra (já paga) continua `CONFIRMED` e a falha conta em `order_publish_failures_total`. |
-| *Ack* manual, só depois de processar | Notification         | Se o Notification for abaixo a meio, as mensagens não confirmadas voltam para a fila e são entregues de novo                                                          |
-| *Prefetch*                            | Notification         | No máximo `PREFETCH_COUNT` mensagens em processamento de cada vez                                                                                                    |
-| Religação automática                 | Order e Notification | Se o RabbitMQ reiniciar, os dois voltam a ligar sozinhos                                                                                                                |
+| *Ack* manual, só depois de processar | Notification         | Se o Notification for abaixo a meio, as mensagens não confirmadas voltam para a fila e são entregues de novo                                                                                                     |
+| *Prefetch*                            | Notification         | No máximo `PREFETCH_COUNT` mensagens em processamento de cada vez                                                                                                                                               |
+| Religação automática                 | Order e Notification | Se o RabbitMQ reiniciar, os dois voltam a ligar sozinhos                                                                                                                                                           |
 
 A entrega é **at-least-once**: nenhuma notificação se perde, mas, se o Notification falhar no instante entre enviar o email e confirmar a mensagem, esse email pode repetir-se. Quando o Order produz compras mais depressa do que o Notification as consegue tratar, a fila cresce e depois esvazia. É a fila a absorver picos sem afetar o tempo de resposta das compras.
 
@@ -389,35 +389,35 @@ A entrega é **at-least-once**: nenhuma notificação se perde, mas, se o Notifi
 
 ### Métricas expostas
 
-| Serviço     | Métrica                                                                                         | Tipo      | Labels                                    |
-| ------------ | ------------------------------------------------------------------------------------------------ | --------- | ----------------------------------------- |
-| API Gateway  | `gateway_requests_total`                                                                       | Counter   | `method`, `endpoint`, `http_status` |
-| API Gateway  | `gateway_request_duration_seconds`                                                             | Histogram | `endpoint`                              |
-| Catalog      | `catalog_requests_total`                                                                       | Counter   | `endpoint`, `http_status`             |
-| Catalog      | `catalog_request_duration_seconds`                                                             | Histogram | —                                        |
-| cAdvisor     | `container_cpu_usage_seconds_total`, `container_memory_usage_bytes`, ...                     | —        | `name` (nome do contentor), ...         |
-| Order        | `orders_initiated_total`                                                                       | Counter   | `status` (`CONFIRMED`, `CANCELLED`, `FAILED`)    |
-| Order        | `circuit_breaker_state` (0 = CLOSED, 1 = OPEN, 2 = HALF_OPEN)                                   | Gauge     | —                                        |
-| Order        | `circuit_breaker_fallbacks_total`                                                              | Counter   | —                                        |
-| Order        | `payment_client_requests_total`                                                                | Counter   | `status` (`2xx`, `500`, `timeout`, `error`, ...) |
-| Order        | `order_publish_failures_total`                                                                 | Counter   | —                                        |
-| Order        | `saga_transactions_initiated_total`, `saga_transactions_success_total`, `saga_transactions_aborted_total` | Counter   | —                                        |
-| Order        | `saga_compensations_executed_total`                                                            | Counter   | `outcome` (`success`, `failed`)          |
-| Order        | `saga_duration_seconds`                                                                        | Histogram | `outcome` (`success`, `compensated`, `aborted`) |
-| Order        | `order_requests_total`                                                                         | Counter   | `method`, `endpoint`, `http_status` |
-| Order        | `order_request_duration_seconds`                                                               | Histogram | `endpoint`                              |
-| Notification | `notifications_processed_total`                                                                | Counter   | `status` (`SENT`, `FAILED`)         |
-| Notification | `notification_processing_duration_seconds`                                                     | Histogram | —                                        |
-| Payment      | `payment_requests_total` (só `POST /payments`)                                               | Counter   | `http_status`                           |
-| Payment      | `payment_processing_duration_seconds` (inclui a latência injetada; intervalos até 15 s)     | Histogram | —                                        |
-| Payment      | `payment_fault_error_rate`, `payment_fault_latency_seconds` (falhas configuradas)           | Gauge     | —                                        |
-| Inventory    | `inventory_reservations_total`                                                                 | Counter   | `result` (`reserved`, `insufficient`, `unknown_event`, `duplicate`, `already_released`) |
-| Inventory    | `inventory_releases_total`                                                                     | Counter   | `result` (`released`, `noop`)       |
-| Inventory    | `inventory_available_tickets`                                                                  | Gauge     | `event_id`                              |
-| Inventory    | `inventory_requests_total`, `inventory_request_duration_seconds`                             | Counter, Histogram | `endpoint`, `http_status`      |
-| Inventory (Raft) | `raft_is_leader` (1 = líder, 0 = seguidor), `raft_current_term`, `raft_commit_index`       | Gauge     | `node`                                  |
-| Inventory (Raft) | `raft_replication_latency_seconds` (medido no líder: do comando até a maioria o ter)        | Histogram | `node`                                  |
-| RabbitMQ     | `rabbitmq_detailed_queue_messages_ready`, `..._unacked` (tamanho da fila) e métricas gerais | —        | `queue`, ...                            |
+| Serviço         | Métrica                                                                                                        | Tipo               | Labels                                                                                              |
+| ---------------- | --------------------------------------------------------------------------------------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------- |
+| API Gateway      | `gateway_requests_total`                                                                                      | Counter            | `method`, `endpoint`, `http_status`                                                           |
+| API Gateway      | `gateway_request_duration_seconds`                                                                            | Histogram          | `endpoint`                                                                                        |
+| Catalog          | `catalog_requests_total`                                                                                      | Counter            | `endpoint`, `http_status`                                                                       |
+| Catalog          | `catalog_request_duration_seconds`                                                                            | Histogram          | —                                                                                                  |
+| cAdvisor         | `container_cpu_usage_seconds_total`, `container_memory_usage_bytes`, ...                                    | —                 | `name` (nome do contentor), ...                                                                   |
+| Order            | `orders_initiated_total`                                                                                      | Counter            | `status` (`CONFIRMED`, `CANCELLED`, `FAILED`)                                               |
+| Order            | `circuit_breaker_state` (0 = CLOSED, 1 = OPEN, 2 = HALF_OPEN)                                                 | Gauge              | —                                                                                                  |
+| Order            | `circuit_breaker_fallbacks_total`                                                                             | Counter            | —                                                                                                  |
+| Order            | `payment_client_requests_total`                                                                               | Counter            | `status` (`2xx`, `500`, `timeout`, `error`, ...)                                          |
+| Order            | `order_publish_failures_total`                                                                                | Counter            | —                                                                                                  |
+| Order            | `saga_transactions_initiated_total`, `saga_transactions_success_total`, `saga_transactions_aborted_total` | Counter            | —                                                                                                  |
+| Order            | `saga_compensations_executed_total`                                                                           | Counter            | `outcome` (`success`, `failed`)                                                               |
+| Order            | `saga_duration_seconds`                                                                                       | Histogram          | `outcome` (`success`, `compensated`, `aborted`)                                             |
+| Order            | `order_requests_total`                                                                                        | Counter            | `method`, `endpoint`, `http_status`                                                           |
+| Order            | `order_request_duration_seconds`                                                                              | Histogram          | `endpoint`                                                                                        |
+| Notification     | `notifications_processed_total`                                                                               | Counter            | `status` (`SENT`, `FAILED`)                                                                   |
+| Notification     | `notification_processing_duration_seconds`                                                                    | Histogram          | —                                                                                                  |
+| Payment          | `payment_requests_total` (só `POST /payments`)                                                             | Counter            | `http_status`                                                                                     |
+| Payment          | `payment_processing_duration_seconds` (inclui a latência injetada; intervalos até 15 s)                     | Histogram          | —                                                                                                  |
+| Payment          | `payment_fault_error_rate`, `payment_fault_latency_seconds` (falhas configuradas)                           | Gauge              | —                                                                                                  |
+| Inventory        | `inventory_reservations_total`                                                                                | Counter            | `result` (`reserved`, `insufficient`, `unknown_event`, `duplicate`, `already_released`) |
+| Inventory        | `inventory_releases_total`                                                                                    | Counter            | `result` (`released`, `noop`)                                                                 |
+| Inventory        | `inventory_available_tickets`                                                                                 | Gauge              | `event_id`                                                                                        |
+| Inventory        | `inventory_requests_total`, `inventory_request_duration_seconds`                                            | Counter, Histogram | `endpoint`, `http_status`                                                                       |
+| Inventory (Raft) | `raft_is_leader` (1 = líder, 0 = seguidor), `raft_current_term`, `raft_commit_index`                     | Gauge              | `node`                                                                                            |
+| Inventory (Raft) | `raft_replication_latency_seconds` (medido no líder: do comando até a maioria o ter)                        | Histogram          | `node`                                                                                            |
+| RabbitMQ         | `rabbitmq_detailed_queue_messages_ready`, `..._unacked` (tamanho da fila) e métricas gerais                | —                 | `queue`, ...                                                                                      |
 
 - O label `endpoint` guarda o template da rota (`/events`, `/events/{event_id}`) e não o caminho real, para que cada id não crie uma série temporal nova (cardinalidade controlada). Caminhos inexistentes ficam agrupados em `unmatched`.
 - Os pedidos a `/metrics`, `/health` e `/ready` não são contabilizados, para que as métricas reflitam apenas tráfego de clientes.
@@ -550,14 +550,14 @@ O Gateway continua `healthy` enquanto o Catalog está em baixo, porque o seu `/h
 
 Fase 2:
 
-| Ação                                       | Resultado                                                                                                                      |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `docker stop notification` e fazer compras | As compras continuam a ser aceites (201). As mensagens ficam à espera na fila e o painel "Mensagens na fila" sobe.            |
-| `docker start notification`                | A fila esvazia e todas as compras recebem o email. Nenhuma se perde.                                                           |
+| Ação                                       | Resultado                                                                                                                                                                           |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `docker stop notification` e fazer compras | As compras continuam a ser aceites (201). As mensagens ficam à espera na fila e o painel "Mensagens na fila" sobe.                                                                 |
+| `docker start notification`                | A fila esvazia e todas as compras recebem o email. Nenhuma se perde.                                                                                                                |
 | `docker stop rabbitmq` e fazer uma compra  | `201`, compra `CONFIRMED` sem email (`order_publish_failures_total` sobe). O Order e o Notification continuam `healthy`, com `"rabbitmq": "disconnected"` no `/health`. |
-| `docker start rabbitmq`                    | O Order e o Notification voltam a ligar sozinhos e as compras voltam a gerar email                                             |
-| `docker stop order` e fazer uma compra     | `502` do Gateway. Os eventos (`GET /events`) continuam a funcionar.                                                        |
-| `docker compose restart order`             | As compras anteriores continuam disponíveis (base de dados num volume)                                                        |
+| `docker start rabbitmq`                    | O Order e o Notification voltam a ligar sozinhos e as compras voltam a gerar email                                                                                                  |
+| `docker stop order` e fazer uma compra     | `502` do Gateway. Os eventos (`GET /events`) continuam a funcionar.                                                                                                             |
+| `docker compose restart order`             | As compras anteriores continuam disponíveis (base de dados num volume)                                                                                                             |
 
 ## Decisões técnicas
 
@@ -637,16 +637,16 @@ A partir da Fase 3, todos os componentes correm no Kubernetes do Docker Desktop 
 
 ### Recursos no cluster (namespace `ticketmei`)
 
-| Ficheiro                  | Recursos                                             | Notas                                                                   |
-| ------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------- |
-| `k8s/00-base.yaml`      | Namespace, Secret `rabbitmq-credentials`           | Credenciais do RabbitMQ partilhadas pelo RabbitMQ, Order e Notification |
-| `k8s/rabbitmq.yaml`     | PVC, Deployment (`Recreate`), Service LoadBalancer | Filas e mensagens persistentes sobrevivem a reinícios                  |
-| `k8s/redis.yaml`        | Deployment, Service                                  | Contadores do rate limiter do Gateway (sem disco)                       |
-| `k8s/catalog.yaml`      | Deployment, Service                                  |                                                                         |
-| `k8s/order.yaml`        | PVC, Deployment, Service                             | Base de dados SQLite no disco persistente                               |
-| `k8s/notification.yaml` | PVC, Deployment, Service                             | Log de entregas no disco persistente                                    |
-| `k8s/inventory.yaml`    | StatefulSet (3 réplicas), PVC e Service por réplica, Service | Raft: ver [Raft no cluster](#raft-no-cluster-parte-ii-fase-3)          |
-| `k8s/api-gateway.yaml`  | Deployment, Service LoadBalancer                     | Única entrada dos clientes: http://localhost:8000                      |
+| Ficheiro                  | Recursos                                                       | Notas                                                                   |
+| ------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `k8s/00-base.yaml`      | Namespace, Secret `rabbitmq-credentials`                     | Credenciais do RabbitMQ partilhadas pelo RabbitMQ, Order e Notification |
+| `k8s/rabbitmq.yaml`     | PVC, Deployment (`Recreate`), Service LoadBalancer           | Filas e mensagens persistentes sobrevivem a reinícios                  |
+| `k8s/redis.yaml`        | Deployment, Service                                            | Contadores do rate limiter do Gateway (sem disco)                       |
+| `k8s/catalog.yaml`      | Deployment, Service                                            |                                                                         |
+| `k8s/order.yaml`        | PVC, Deployment, Service                                       | Base de dados SQLite no disco persistente                               |
+| `k8s/notification.yaml` | PVC, Deployment, Service                                       | Log de entregas no disco persistente                                    |
+| `k8s/inventory.yaml`    | StatefulSet (3 réplicas), PVC e Service por réplica, Service | Raft: ver [Raft no cluster](#raft-no-cluster)            |
+| `k8s/api-gateway.yaml`  | Deployment, Service LoadBalancer                               | Única entrada dos clientes: http://localhost:8000                      |
 
 Todos os serviços têm *readiness* e *liveness probes* no `/health` (a *readiness* do Inventory é no `/ready`), pedidos e limites de memória, e *rolling updates* sem interrupção (`maxUnavailable: 0`).
 
@@ -736,7 +736,7 @@ Configuração em `k8s/api-gateway.yaml`: `REDIS_URL`, `RATE_LIMIT_PER_SECOND`, 
 
 Demonstração: `.\k8s-tools\k6.ps1 limite` (um cliente a tentar 20 compras por segundo durante 30 s: ~5/s aceites, o resto 429) e o dashboard **TicketMei - Kubernetes** no Grafana.
 
-## Sagas no cluster (Parte II, Fase 2)
+## Sagas no cluster
 
 ```powershell
 .\k8s-tools\k6.ps1 sagas     # ~2 min; correr com o resto parado
@@ -744,9 +744,9 @@ Demonstração: `.\k8s-tools\k6.ps1 limite` (um cliente a tentar 20 compras por 
 
 O teste (`k6/saga-test.js`) bate diretamente no Order, porque o rate limiter do Gateway só deixa passar 5 compras por segundo de cada IP. Tem dois cenários:
 
-| Cenário | O que faz | Resultado esperado |
-| --- | --- | --- |
-| `corrida` (0 s) | 1000 compradores, todos no mesmo segundo, para um evento com 20 bilhetes (`evt-104`) | 20 compras confirmadas (201) e 980 sem bilhetes (409) |
+| Cenário                | O que faz                                                                                              | Resultado esperado                                                                           |
+| ----------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `corrida` (0 s)       | 1000 compradores, todos no mesmo segundo, para um evento com 20 bilhetes (`evt-104`)                 | 20 compras confirmadas (201) e 980 sem bilhetes (409)                                        |
 | `compensacoes` (60 s) | 10 compras por segundo durante 30 s, com o Payment a 50% de erros e bilhetes que cheguem (`evt-103`) | As compras que não conseguem pagar (502, ou 503 com o circuito aberto) libertam os bilhetes |
 
 As 980 compras sem bilhetes falham logo na reserva: a saga aborta sem nada para desfazer. As compensações a sério (`POST /inventory/release`) acontecem no segundo cenário.
@@ -760,18 +760,18 @@ Antes de medir, o teste faz compras até o circuito do Payment fechar. Um teste 
 
 Resultados no Docker Desktop (cluster local, com o Inventory em Raft):
 
-| | Resultado |
-| --- | --- |
-| Corrida | 1000 compras em 3,1 s: 20 × 201 e 980 × 409; o `evt-104` ficou com 0 bilhetes |
-| Compensações | 26 compras confirmadas e 275 compensadas (502 ou 503); 29 tentativas de pagamento falhadas |
-| Consistência | 46 compras confirmadas = 46 sagas com sucesso = 46 pagamentos = 46 bilhetes vendidos; 980 sagas abortadas; 275 compensadas e 0 falhadas |
+|                | Resultado                                                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Corrida        | 1000 compras em 3,1 s: 20 × 201 e 980 × 409; o `evt-104` ficou com 0 bilhetes                                                       |
+| Compensações | 26 compras confirmadas e 275 compensadas (502 ou 503); 29 tentativas de pagamento falhadas                                              |
+| Consistência  | 46 compras confirmadas = 46 sagas com sucesso = 46 pagamentos = 46 bilhetes vendidos; 980 sagas abortadas; 275 compensadas e 0 falhadas |
 
 Latência das compras, medida pelo k6 (p95):
 
-| Cenário | Confirmadas | Sem bilhetes | Compensadas |
-| --- | --- | --- | --- |
-| Corrida | 1,31 s | 2,87 s | — |
-| Compensações | 128 ms | — | 27 ms |
+| Cenário       | Confirmadas | Sem bilhetes | Compensadas |
+| -------------- | ----------- | ------------ | ----------- |
+| Corrida        | 1,31 s      | 2,87 s       | —          |
+| Compensações | 128 ms      | —           | 27 ms       |
 
 - **Na corrida, quase todo o tempo é espera.** As 1000 compras chegam juntas a um Order com um só processo, e todas as reservas passam pelo líder do Raft. Dentro do Order (`saga_duration_seconds`), o p95 foi 0,49 s nas sagas com sucesso e 0,43 s nas abortadas; o resto é fila.
 - **Com o Payment a falhar, as compensadas são as mais rápidas.** O circuito abre ao fim de 5 falhas seguidas e, a partir daí, o Order responde 503 sem chamar o Payment (*fail-fast*) e só tem de libertar os bilhetes (p95 de 0,024 s dentro do Order). As confirmadas demoram mais porque muitas passaram por novas tentativas com espera aleatória (retry com jitter).
@@ -782,7 +782,7 @@ Dashboard **TicketMei - Sagas** (`grafana/dashboards/sagas.json`; a versão para
 
 No dashboard, durante o teste: às 21:13 a corrida, com as 1000 sagas quase todas abortadas por falta de bilhetes (o `evt-104` começa com 20 e fica a 0); das 21:14 às 21:14:30, as compras com o Payment a 50% de erros, com as compensações todas `success` e as sagas compensadas a acabar em poucos milissegundos; no fim, o teste repõe os 20 000 bilhetes do `evt-104`. As taxas são médias de 30 s, por isso o pico da corrida aparece achatado (~40 por segundo em vez de 1000 em 3 s).
 
-## Raft no cluster (Parte II, Fase 3)
+## Raft no cluster
 
 No cluster local o Inventory corre com **três réplicas e Raft** (`k8s/inventory.yaml`). O algoritmo e as decisões do serviço estão em [Raft: três réplicas com o mesmo stock](#raft-três-réplicas-com-o-mesmo-stock-fase-3-opcional).
 
@@ -803,11 +803,11 @@ No cluster local o Inventory corre com **três réplicas e Raft** (`k8s/inventor
 
 O teste vende 12 000 bilhetes. Quem não tem resposta repete a reserva com o mesmo `order_id`, como o Order faz. Resultados no Docker Desktop:
 
-| Falha a meio do teste                            | Janela sem escritas | Trocas de líder | Pedidos com erro   | Vendidos | Réplicas no fim |
-| ------------------------------------------------ | ------------------- | --------------- | ------------------ | -------- | --------------- |
-| `kubectl delete pod` do líder (duas vezes)       | 0,38 s e 0,58 s     | 1               | 0 de 18 000        | 12 000   | iguais          |
-| `kubectl delete pod --grace-period=0 --force`    | 0,71 s              | 1               | 0 de 18 000        | 12 000   | iguais          |
-| `kubectl rollout restart` (troca as três)        | 0,62 s              | 2               | 58 (0,3 %)         | 12 000   | iguais          |
+| Falha a meio do teste                           | Janela sem escritas | Trocas de líder | Pedidos com erro | Vendidos | Réplicas no fim |
+| ----------------------------------------------- | ------------------- | ---------------- | ---------------- | -------- | ---------------- |
+| `kubectl delete pod` do líder (duas vezes)   | 0,38 s e 0,58 s     | 1                | 0 de 18 000      | 12 000   | iguais           |
+| `kubectl delete pod --grace-period=0 --force` | 0,71 s              | 1                | 0 de 18 000      | 12 000   | iguais           |
+| `kubectl rollout restart` (troca as três)    | 0,62 s              | 2                | 58 (0,3 %)       | 12 000   | iguais           |
 
 - A **janela da eleição** é o maior intervalo entre duas escritas com sucesso (`janela_sem_escritas`, medida por um utilizador que está sempre a escrever). São os 0,3 a 0,7 s que um seguidor espera antes de se candidatar, mais a votação.
 - Quase não há erros porque os pedidos **esperam pelo líder novo** até 0,9 s em vez de falharem logo.
