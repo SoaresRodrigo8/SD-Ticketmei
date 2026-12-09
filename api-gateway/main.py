@@ -16,9 +16,10 @@ Métricas:
     gateway_request_duration_seconds  Histogram  labels: endpoint
 
 Tratamento de falhas dos serviços:
-    O serviço responde 2xx/4xx            -> a mesma resposta (incluindo 202, 404, 422)
+    O serviço responde 2xx/4xx            -> a mesma resposta (incluindo 201, 404, 409, 422)
     O serviço responde 502, 503 ou 504    -> a mesma resposta (é o serviço a explicar o que falhou;
-                                             p.ex. o Order responde 503 com a compra FAILED)
+                                             p.ex. o Order responde 502 se o pagamento falhou e
+                                             503 com o circuito do Payment aberto)
     O serviço responde outro 5xx (ex.: 500, um erro inesperado) -> 502 Bad Gateway
     O serviço está inacessível            -> 502 Bad Gateway
     O serviço não responde a tempo        -> 504 Gateway Timeout
@@ -70,10 +71,11 @@ CATALOG_URL = os.getenv("CATALOG_URL", "http://localhost:8001").rstrip("/")
 ORDER_URL = os.getenv("ORDER_URL", "http://localhost:8002").rstrip("/")
 
 # Tempo máximo à espera de cada serviço. Sem timeout, um serviço bloqueado prenderia o Gateway.
-# O do Order é maior porque um POST /orders inclui, lá dentro, a chamada ao Catalog e ao RabbitMQ
-# (até 2 s cada): assim, se o Order demorar por causa deles, é o próprio Order a responder com o erro certo.
+# O do Order é maior porque um POST /orders inclui, lá dentro, o Catalog, o Inventory e o Payment (este com
+# retries, ~3,3 s no pior caso): assim, se o Order demorar por causa deles, é o próprio Order a responder
+# com o erro certo.
 CATALOG_TIMEOUT_SECONDS = float(os.getenv("CATALOG_TIMEOUT_SECONDS", "2"))
-ORDER_TIMEOUT_SECONDS = float(os.getenv("ORDER_TIMEOUT_SECONDS", "5"))
+ORDER_TIMEOUT_SECONDS = float(os.getenv("ORDER_TIMEOUT_SECONDS", "10"))
 
 # Número máximo de ligações TCP abertas em simultâneo para cada serviço (reutilizadas entre pedidos).
 UPSTREAM_MAX_CONNECTIONS = int(os.getenv("UPSTREAM_MAX_CONNECTIONS", "100"))
@@ -314,14 +316,16 @@ ORDER_REQUEST_DOC = {
 
 @app.post(
     "/orders",
-    status_code=202,
+    status_code=201,
     openapi_extra=ORDER_REQUEST_DOC,
     responses={
-        202: {"description": "Compra aceite (PENDING); a confirmação por email é enviada depois"},
+        201: {"description": "Compra paga e CONFIRMED (cabeçalho Location); o email é enviado depois"},
+        409: {"description": "Não há bilhetes suficientes: a compra fica FAILED"},
         422: {"description": "Pedido inválido ou evento inexistente"},
-        503: {"description": "Sistema de mensagens indisponível: a compra ficou FAILED"},
         429: {"description": "Demasiados pedidos deste cliente (rate limiter); ver o cabeçalho Retry-After"},
         **upstream_errors("Order"),
+        502: {"description": "Pagamento falhou (a compra fica CANCELLED e os bilhetes são libertados), ou Order indisponível"},
+        503: {"description": "Circuito do Payment aberto: a compra fica CANCELLED, tentar mais tarde"},
     },
 )
 async def create_order(request: Request) -> Response:
