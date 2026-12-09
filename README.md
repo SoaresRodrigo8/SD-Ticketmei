@@ -669,6 +669,7 @@ kubectl port-forward svc/argocd-server -n argocd 8443:443   # interface em https
 .\k8s-tools\k6.ps1 eventos   # GET /events, até 500 utilizadores virtuais
 .\k8s-tools\k6.ps1 compras   # POST e GET /orders, 50 utilizadores virtuais
 .\k8s-tools\k6.ps1 raft      # reservas no Inventory, 100 utilizadores virtuais, com a falha do líder a meio
+.\k8s-tools\k6.ps1 sagas     # 1000 compradores para 20 bilhetes e compensações (ver "Sagas no cluster")
 ```
 
 O k6 corre num Job dentro do cluster e usa o endereço interno `http://api-gateway:8000`, tal como na rede do compose.
@@ -734,6 +735,48 @@ push no main ─► CD (.github/workflows/cd.yml)
 Configuração em `k8s/api-gateway.yaml`: `REDIS_URL`, `RATE_LIMIT_PER_SECOND`, `RATE_LIMIT_BURST`.
 
 Demonstração: `.\k8s-tools\k6.ps1 limite` (um cliente a tentar 20 compras por segundo durante 30 s: ~5/s aceites, o resto 429) e o dashboard **TicketMei - Kubernetes** no Grafana.
+
+## Sagas no cluster (Parte II, Fase 2)
+
+```powershell
+.\k8s-tools\k6.ps1 sagas     # ~2 min; correr com o resto parado
+```
+
+O teste (`k6/saga-test.js`) bate diretamente no Order, porque o rate limiter do Gateway só deixa passar 5 compras por segundo de cada IP. Tem dois cenários:
+
+| Cenário | O que faz | Resultado esperado |
+| --- | --- | --- |
+| `corrida` (0 s) | 1000 compradores, todos no mesmo segundo, para um evento com 20 bilhetes (`evt-104`) | 20 compras confirmadas (201) e 980 sem bilhetes (409) |
+| `compensacoes` (60 s) | 10 compras por segundo durante 30 s, com o Payment a 50% de erros e bilhetes que cheguem (`evt-103`) | As compras que não conseguem pagar (502, ou 503 com o circuito aberto) libertam os bilhetes |
+
+As 980 compras sem bilhetes falham logo na reserva: a saga aborta sem nada para desfazer. As compensações a sério (`POST /inventory/release`) acontecem no segundo cenário.
+
+**Consistência.** No fim, o teste compara as três bases de dados. O `GET /orders/stats` e o `GET /payments/stats` contam tudo desde sempre, por isso compara-se o depois com o antes:
+
+- compras `CONFIRMED` no Order = sagas `SUCCEEDED` = pagamentos `SUCCESS` no Payment = bilhetes vendidos no Inventory;
+- 980 sagas `ABORTED` (compras `FAILED`), todas as compensações com sucesso (`COMPENSATED`, nenhuma `COMPENSATION_FAILED`) e nenhuma saga a meio (`RUNNING`).
+
+Antes de medir, o teste faz compras até o circuito do Payment fechar. Um teste anterior pode tê-lo deixado semiaberto, e aí só passa uma compra de teste: numa execução, 21 compras da corrida levaram 503 e foram compensadas.
+
+Resultados no Docker Desktop (cluster local, com o Inventory em Raft):
+
+| | Resultado |
+| --- | --- |
+| Corrida | 1000 compras em 3,1 s: 20 × 201 e 980 × 409; o `evt-104` ficou com 0 bilhetes |
+| Compensações | 26 compras confirmadas e 275 compensadas (502 ou 503); 29 tentativas de pagamento falhadas |
+| Consistência | 46 compras confirmadas = 46 sagas com sucesso = 46 pagamentos = 46 bilhetes vendidos; 980 sagas abortadas; 275 compensadas e 0 falhadas |
+
+Latência das compras, medida pelo k6 (p95):
+
+| Cenário | Confirmadas | Sem bilhetes | Compensadas |
+| --- | --- | --- | --- |
+| Corrida | 1,31 s | 2,87 s | — |
+| Compensações | 128 ms | — | 27 ms |
+
+- **Na corrida, quase todo o tempo é espera.** As 1000 compras chegam juntas a um Order com um só processo, e todas as reservas passam pelo líder do Raft. Dentro do Order (`saga_duration_seconds`), o p95 foi 0,49 s nas sagas com sucesso e 0,43 s nas abortadas; o resto é fila.
+- **Com o Payment a falhar, as compensadas são as mais rápidas.** O circuito abre ao fim de 5 falhas seguidas e, a partir daí, o Order responde 503 sem chamar o Payment (*fail-fast*) e só tem de libertar os bilhetes (p95 de 0,024 s dentro do Order). As confirmadas demoram mais porque muitas passaram por novas tentativas com espera aleatória (retry com jitter).
+
+Dashboard **TicketMei - Sagas** (`grafana/dashboards/sagas.json`; a versão para o Grafana da UMa está em `grafana/global/sagas-uma.json`): sagas iniciadas, com sucesso e abortadas, taxa de sucesso, compensações por resultado, p95 por resultado, bilhetes disponíveis por evento (com `max`, porque as três réplicas do Raft expõem o mesmo valor), respostas do `POST /orders` e reservas no Inventory.
 
 ## Raft no cluster (Parte II, Fase 3)
 
