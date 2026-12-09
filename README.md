@@ -778,6 +778,10 @@ Latência das compras, medida pelo k6 (p95):
 
 Dashboard **TicketMei - Sagas** (`grafana/dashboards/sagas.json`; a versão para o Grafana da UMa está em `grafana/global/sagas-uma.json`): sagas iniciadas, com sucesso e abortadas, taxa de sucesso, compensações por resultado, p95 por resultado, bilhetes disponíveis por evento (com `max`, porque as três réplicas do Raft expõem o mesmo valor), respostas do `POST /orders` e reservas no Inventory.
 
+![Dashboard TicketMei - Sagas durante o teste](docs/img/dashboard-sagas.png)
+
+No dashboard, durante o teste: às 21:13 a corrida, com as 1000 sagas quase todas abortadas por falta de bilhetes (o `evt-104` começa com 20 e fica a 0); das 21:14 às 21:14:30, as compras com o Payment a 50% de erros, com as compensações todas `success` e as sagas compensadas a acabar em poucos milissegundos; no fim, o teste repõe os 20 000 bilhetes do `evt-104`. As taxas são médias de 30 s, por isso o pico da corrida aparece achatado (~40 por segundo em vez de 1000 em 3 s).
+
 ## Raft no cluster (Parte II, Fase 3)
 
 No cluster local o Inventory corre com **três réplicas e Raft** (`k8s/inventory.yaml`). O algoritmo e as decisões do serviço estão em [Raft: três réplicas com o mesmo stock](#raft-três-réplicas-com-o-mesmo-stock-fase-3-opcional).
