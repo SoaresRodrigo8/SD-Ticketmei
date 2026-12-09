@@ -21,6 +21,8 @@ spec:
               value: http://order:8002
             - name: PAYMENT_URL
               value: http://payment:8004
+            - name: INVENTORY_URL
+              value: http://inventory:8005
           volumeMounts:
             - name: scripts
               mountPath: /scripts
