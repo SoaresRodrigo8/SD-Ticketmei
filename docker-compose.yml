@@ -19,7 +19,7 @@ services:
       - CATALOG_TIMEOUT_SECONDS=2
       # Encaminhamento das compras para o Order
       - ORDER_URL=http://order:8002
-      - ORDER_TIMEOUT_SECONDS=5
+      - ORDER_TIMEOUT_SECONDS=10
     ports:
       - "8000:8000"
     depends_on:

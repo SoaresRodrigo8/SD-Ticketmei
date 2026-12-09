@@ -37,8 +37,9 @@ spec:
               value: "2"
             - name: ORDER_URL
               value: http://order:8002
+            # 10 s: o Order agora espera pelo pagamento (com retries)
             - name: ORDER_TIMEOUT_SECONDS
-              value: "5"
+              value: "10"
             # Rate limiter do POST /orders: baldes no Redis, 5 compras/s por cliente (IP), rajadas até 5
             - name: REDIS_URL
               value: redis://redis:6379/0

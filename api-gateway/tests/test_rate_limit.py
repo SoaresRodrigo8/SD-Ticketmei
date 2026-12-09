@@ -105,8 +105,8 @@ def test_allowed_request_is_forwarded_with_rate_limit_headers(client_with):
     with client_with(FakeLimiter(ALLOWED)) as client:
         response = client.post("/orders", json=VALID_ORDER)
 
-    assert response.status_code == 202
-    assert response.json()["status"] == "PENDING"
+    assert response.status_code == 201
+    assert response.json()["status"] == "CONFIRMED"
     assert response.headers["location"] == "/orders/ord-1"
     assert response.headers["x-ratelimit-limit"] == "5"
     assert response.headers["x-ratelimit-remaining"] == "3"
@@ -137,7 +137,7 @@ def test_without_redis_url_there_is_no_limit(make_client, fake_catalog_url):
         assert client.app.state.rate_limiter is None
         response = client.post("/orders", json=VALID_ORDER)
 
-    assert response.status_code == 202
+    assert response.status_code == 201
     assert "x-ratelimit-limit" not in response.headers
 
 
@@ -160,7 +160,7 @@ def test_redis_down_lets_requests_through(client_with, unused_url):
         response = client.post("/orders", json=VALID_ORDER)
         elapsed = time.perf_counter() - start
 
-    assert response.status_code == 202  # fail open: a compra passa
+    assert response.status_code == 201  # fail open: a compra passa
     assert "x-ratelimit-limit" not in response.headers
     assert REGISTRY.get_sample_value("gateway_rate_limiter_errors_total") == errors_before + 1
     assert elapsed < 2  # o Redis em baixo não atrasa o pedido
@@ -253,4 +253,4 @@ def test_end_to_end_with_redis(monkeypatch, make_client, fake_catalog_url):
         assert isinstance(client.app.state.rate_limiter, RateLimiter)
         statuses = [client.post("/orders", json=VALID_ORDER).status_code for _ in range(5)]
 
-    assert statuses == [202, 202, 202, 429, 429]
+    assert statuses == [201, 201, 201, 429, 429]

@@ -84,7 +84,7 @@ spec:
             - name: INVENTORY_URL
               value: http://inventory:8005
             # Cada tentativa espera no máximo 1 s; 3 tentativas com espera aleatória entre elas.
-            # Pior caso: ~3,3 s, abaixo dos 5 s que o Gateway espera pelo Order (ORDER_TIMEOUT_SECONDS)
+            # Pior caso: ~3,3 s, bem abaixo dos 10 s que o Gateway espera pelo Order (ORDER_TIMEOUT_SECONDS)
             - name: PAYMENT_TIMEOUT_SECONDS
               value: "1"
             - name: PAYMENT_RETRY_ATTEMPTS

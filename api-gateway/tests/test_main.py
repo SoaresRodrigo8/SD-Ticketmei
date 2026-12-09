@@ -3,9 +3,10 @@
 import json
 from urllib.parse import unquote
 
+import pytest
 from prometheus_client import REGISTRY
 
-from conftest import DOWN_SERVICE_TIMEOUT, EVENTS, ORDER, SLOW_SECONDS, FakeCatalogHandler, FakeServicesHandler
+from conftest import DOWN_SERVICE_TIMEOUT, EVENTS, ORDER, ORDER_ERRORS, SLOW_SECONDS, FakeCatalogHandler, FakeServicesHandler
 
 
 def requests_count(method: str, endpoint: str, http_status: str) -> float:
@@ -169,7 +170,7 @@ def test_create_order_is_forwarded_to_order(client):
 
     response = client.post("/orders", json=NEW_ORDER)
 
-    assert response.status_code == 202
+    assert response.status_code == 201
     assert response.json() == ORDER
     assert response.headers["location"] == "/orders/ord-1"
     # O Order recebe exatamente o corpo enviado pelo cliente
@@ -200,12 +201,16 @@ def test_invalid_order_422_is_passed_through(client):
     assert response.json() == {"detail": [{"msg": "quantity must be <= 4"}]}
 
 
-def test_order_503_is_passed_through_with_the_failed_order(client):
-    # O 503 é uma resposta pensada pelo Order (RabbitMQ em baixo): o cliente recebe a compra FAILED
-    response = client.post("/orders", json={**NEW_ORDER, "event_id": "unavailable"})
+@pytest.mark.parametrize("event_id", ["sold-out", "payment-failed", "circuit-open"])
+def test_order_saga_errors_are_passed_through(client, event_id):
+    # 409, 502 e 503 são respostas pensadas pelo Order (sem bilhetes, pagamento falhado, circuito aberto):
+    # o cliente recebe o código e a explicação do Order, sem o Gateway os trocar por um erro genérico
+    status, body = ORDER_ERRORS[event_id]
 
-    assert response.status_code == 503
-    assert response.json()["order"]["status"] == "FAILED"
+    response = client.post("/orders", json={**NEW_ORDER, "event_id": event_id})
+
+    assert response.status_code == status
+    assert response.json() == body
 
 
 def test_unexpected_order_error_becomes_502(client):
@@ -244,13 +249,13 @@ def test_order_id_is_url_encoded_before_forwarding(client):
 
 
 def test_order_requests_are_counted_by_method_and_route(client):
-    before_post = requests_count("POST", "/orders", "202")
+    before_post = requests_count("POST", "/orders", "201")
     before_get = requests_count("GET", "/orders/{order_id}", "200")
 
     client.post("/orders", json=NEW_ORDER)
     client.get("/orders/ord-1")
 
-    assert requests_count("POST", "/orders", "202") == before_post + 1
+    assert requests_count("POST", "/orders", "201") == before_post + 1
     assert requests_count("GET", "/orders/{order_id}", "200") == before_get + 1
 
 

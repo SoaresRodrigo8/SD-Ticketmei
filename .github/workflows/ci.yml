@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [catalog, api-gateway, order, notification, payment]
+        service: [catalog, api-gateway, order, notification, payment, inventory]
 
     # RabbitMQ para os testes de integração do Order e do Notification (os outros não o usam)
     services:

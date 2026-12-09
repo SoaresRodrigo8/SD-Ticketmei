@@ -28,7 +28,14 @@ EVENTS = [
 
 ORDER = {
     "id": "ord-1", "customer_id": "cliente-1", "customer_email": "ana@exemplo.pt", "event_id": "evt-101",
-    "quantity": 2, "total_amount": 170.0, "status": "PENDING", "created_at": "2026-10-26T10:00:00+00:00",
+    "quantity": 2, "total_amount": 170.0, "status": "CONFIRMED", "created_at": "2026-10-26T10:00:00+00:00",
+}
+
+# Respostas de erro do Order (Parte II), escolhidas pelo event_id: (código, corpo)
+ORDER_ERRORS = {
+    "sold-out": (409, {"error": "Not enough tickets"}),
+    "payment-failed": (502, {"error": "Payment failed"}),
+    "circuit-open": (503, {"error": "Payment system unavailable, try again later"}),
 }
 
 SLOW_SECONDS = 1.0
@@ -45,8 +52,9 @@ class FakeServicesHandler(BaseHTTPRequestHandler):
     Simula o Catalog e o Order.
 
     Catalog: /events/boom e /events/slow provocam falhas.
-    Order:   o event_id do POST escolhe a resposta: "boom" (500), "unavailable" (503 com a compra FAILED),
-             "invalid" (422), "slow" (demora) e qualquer outro (202).
+    Order:   o event_id do POST escolhe a resposta, como o Order da Parte II: "sold-out" (409),
+             "payment-failed" (502), "circuit-open" (503), "boom" (500, um erro inesperado),
+             "invalid" (422), "slow" (demora) e qualquer outro (201).
     """
 
     received_paths: list[str] = []
@@ -81,15 +89,15 @@ class FakeServicesHandler(BaseHTTPRequestHandler):
 
         if event_id == "boom":
             self._send(500, {"detail": "Internal Server Error"})
-        elif event_id == "unavailable":
-            self._send(503, {"detail": "Sistema de mensagens indisponível", "order": {**ORDER, "status": "FAILED"}})
+        elif event_id in ORDER_ERRORS:
+            self._send(*ORDER_ERRORS[event_id])
         elif event_id == "invalid":
             self._send(422, {"detail": [{"msg": "quantity must be <= 4"}]})
         elif event_id == "slow":
             time.sleep(SLOW_SECONDS)
-            self._send(202, ORDER, headers={"Location": "/orders/ord-1"})
+            self._send(201, ORDER, headers={"Location": "/orders/ord-1"})
         else:
-            self._send(202, ORDER, headers={"Location": "/orders/ord-1"})
+            self._send(201, ORDER, headers={"Location": "/orders/ord-1"})
 
     def _send(self, status: int, payload, headers: dict | None = None) -> None:
         body = json.dumps(payload).encode("utf-8")
