@@ -37,6 +37,7 @@ payment/data/
 
 # BD local do Inventory (o stock.json da mesma pasta vai para o Git)
 inventory/data/*.db*
+inventory/data/raft.*
 
 # Log de entregas local do Notification (quando corrido sem Docker)
 notification/logs/

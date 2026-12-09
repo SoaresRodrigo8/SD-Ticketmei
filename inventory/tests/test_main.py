@@ -5,7 +5,6 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 
 import main
@@ -29,12 +28,11 @@ def test_initial_stock_is_loaded_from_the_stock_file(client):
                          "available_tickets": entry["total_tickets"]}
 
 
-def test_initial_stock_is_not_loaded_again_over_existing_stock(monkeypatch, tmp_path):
-    # Depois de um reinício, o stock é o da base de dados, e não o do ficheiro
-    monkeypatch.setattr(main, "INVENTORY_DB_PATH", tmp_path / "inventory.db")
-    with TestClient(main.app) as first:
+def test_initial_stock_is_not_loaded_again_over_existing_stock(start_service):
+    # Depois de um reinício, o stock é o que estava no disco, e não o do ficheiro
+    with start_service() as first:
         set_stock(first, "evt-101", 20)
-    with TestClient(main.app) as second:
+    with start_service() as second:
         assert second.get("/inventory/evt-101").json()["available_tickets"] == 20
 
 
@@ -74,6 +72,7 @@ def test_set_stock_can_create_a_new_event(client):
 
 @pytest.mark.parametrize("body", [
     {"event_id": "evt-101", "total_tickets": -1},
+    {"event_id": "evt-101", "total_tickets": 10**30},  # não cabe num INTEGER do SQLite
     {"event_id": "evt-101"},
     {"total_tickets": 10},
     {"event_id": "", "total_tickets": 10},
@@ -160,6 +159,7 @@ def test_200_simultaneous_reservations_with_20_tickets_sell_exactly_20(client):
 @pytest.mark.parametrize("change", [
     {"quantity": 0},
     {"quantity": -1},
+    {"quantity": 10**30},
     {"order_id": ""},
     {"event_id": ""},
 ])
@@ -322,16 +322,20 @@ def test_releases_are_counted_by_result(client):
 
 
 def test_available_tickets_gauge_follows_the_stock(client):
+    def scraped(event_id: str) -> float:
+        client.get("/metrics")  # o Gauge é lido da base de dados em cada scrape do Prometheus
+        return metric("inventory_available_tickets", event_id=event_id)
+
     expected = json.loads(main.STOCK_FILE.read_text(encoding="utf-8"))[0]
-    assert metric("inventory_available_tickets", event_id=expected["event_id"]) == expected["total_tickets"]
+    assert scraped(expected["event_id"]) == expected["total_tickets"]
 
     set_stock(client, "evt-101", 20)
-    assert metric("inventory_available_tickets", event_id="evt-101") == 20
+    assert scraped("evt-101") == 20
     request = reserve_request(quantity=3)
     client.post("/inventory/reserve", json=request)
-    assert metric("inventory_available_tickets", event_id="evt-101") == 17
+    assert scraped("evt-101") == 17
     release(client, request["order_id"])
-    assert metric("inventory_available_tickets", event_id="evt-101") == 20
+    assert scraped("evt-101") == 20
 
 
 def test_requests_are_counted_by_route_and_status(client):

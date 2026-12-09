@@ -65,7 +65,7 @@ As linhas tracejadas são o Prometheus a recolher métricas (*scrape*) de cada c
 ├── order/                        # Order (Python, FastAPI + SQLite + aio-pika)
 ├── notification/                 # Notification (Python, aio-pika)
 ├── payment/                      # Payment (Python, FastAPI + SQLite), com falhas configuráveis (Parte II)
-├── inventory/                    # Inventory (Python, FastAPI + SQLite): stock e reservas atómicas (Parte II)
+├── inventory/                    # Inventory (Python, FastAPI + SQLite): stock e reservas atómicas (Parte II); Raft em raft.py
 │   └── data/stock.json           # Stock inicial de cada evento
 ├── prometheus/
 │   └── prometheus.yml            # Configuração de scraping
@@ -294,7 +294,9 @@ Guarda o stock de bilhetes de cada evento (Parte II, Fase 2). O Order reserva aq
 | POST    | `/inventory/release`   | Liberta os bilhetes de uma compra: `{"order_id"}` → `{"released": true}` ou `{"released": false}`         |
 | GET     | `/inventory/{event_id}` | `{event_id, total_tickets, available_tickets}` (404 se o evento não tiver stock)                            |
 | POST    | `/inventory/stock`     | Define o total de um evento, repõe o disponível e apaga as reservas desse evento (prepara os testes)      |
-| GET     | `/health`, `/metrics`  | Estado do serviço e métricas no formato Prometheus                                                          |
+| GET     | `/health`              | Estado do serviço; com Raft, o papel da réplica, o líder, o termo e o índice confirmado                     |
+| GET     | `/ready`               | 200 quando a réplica tem o stock atualizado, 503 enquanto não tem                                             |
+| GET     | `/metrics`             | Métricas no formato Prometheus                                                                                |
 
 | Resposta de `POST /inventory/reserve` | Quando                                                                                                        |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -302,6 +304,7 @@ Guarda o stock de bilhetes de cada evento (Parte II, Fase 2). O Order reserva aq
 | `409` `{"error": "Not enough tickets"}` | Não há bilhetes suficientes; nada fica reservado                                                             |
 | `409` `{"error": "Order already released"}` | A compra já foi libertada: a libertação chegou antes desta reserva (ver abaixo); nada fica reservado    |
 | `404`                                  | O evento não tem stock definido                                                                                |
+| `503` `{"error": "No Raft quorum, try again later"}` | Só com Raft: a maioria das réplicas não confirmou a tempo (0,9 s). O Order trata-o como Inventory indisponível e liberta "por segurança" |
 
 - **Reserva atómica, sem overbooking:** numa só transação, `UPDATE stock SET available_tickets = available_tickets - :q WHERE event_id = :e AND available_tickets >= :q`. Se não mudar nenhuma linha, não há bilhetes. O serviço corre com um só processo (as escritas ficam em fila) e a base de dados recusa stock negativo. 200 reservas em simultâneo com 20 bilhetes dão exatamente 20.
 - **Libertação idempotente:** só a primeira repõe os bilhetes; as seguintes respondem `released: false`.
@@ -310,8 +313,24 @@ Guarda o stock de bilhetes de cada evento (Parte II, Fase 2). O Order reserva aq
 
 | Variável               | Por omissão | Descrição                                            |
 | ----------------------- | ------------ | ------------------------------------------------------ |
-| `SQLITE_JOURNAL_MODE` | `WAL`      | `WAL` no cluster local; `DELETE` no global (disco NFS) |
+| `SQLITE_JOURNAL_MODE` | `WAL`      | `WAL` no cluster local; `DELETE` no global (disco NFS). Não se usa com Raft |
 | `WEB_CONCURRENCY`     | `1`        | Tem de ser 1                                           |
+| `RAFT_NODES`          | —           | Liga o Raft: os endereços de todas as réplicas, `host:porta` separados por vírgulas. Sem ela, o serviço é uma só réplica com SQLite |
+| `RAFT_NODE`           | —           | O endereço desta réplica (tem de estar em `RAFT_NODES`) |
+
+#### Raft: três réplicas com o mesmo stock (Fase 3, opcional)
+
+Com `RAFT_NODES`, o stock deixa de estar numa base de dados central: cada réplica tem uma cópia completa em memória, e as três chegam a acordo sobre cada reserva com o algoritmo de consenso **Raft** (`inventory/raft.py`, com a biblioteca [PySyncObj](https://github.com/bakwc/PySyncObj)). A API é a mesma, e os testes da API correm nos dois modos.
+
+1. Qualquer réplica recebe o pedido HTTP. Um **seguidor faz de proxy**: reencaminha o comando para o **líder**, pela ligação Raft.
+2. O líder acrescenta o comando ao log e envia-o aos seguidores. Quando a **maioria** (2 de 3) o tem, fica confirmado (*commit*).
+3. Cada réplica aplica os comandos confirmados, **todas pela mesma ordem**, à sua cópia do stock, e a que recebeu o pedido responde. Como a ordem é uma só, duas compras nunca ficam com o mesmo bilhete.
+
+- **Os mesmos comandos do modo SQLite:** `reserve`, `release` e `replace_stock` são as mesmas funções nos dois modos. Têm de ser deterministas, por isso a hora vai no comando em vez de ser lida por cada réplica.
+- **Líder em baixo:** os seguidores deixam de receber o sinal dele (de 50 em 50 ms) e um deles candidata-se ao fim de 0,3 a 0,7 s, ao acaso. Só ganha quem tiver todas as entradas confirmadas, por isso nenhuma venda se perde. Os pedidos esperam pelo líder novo, e os que iam a meio são repetidos (são idempotentes pelo `order_id`).
+- **Duas réplicas em baixo:** não há maioria, e as reservas dão 503. É uma escolha: antes não vender do que vender a mais (consistência em vez de disponibilidade).
+- **Disco:** cada réplica guarda o log, o termo e o voto (`raft.journal`). Sem isso, uma réplica reiniciada podia votar duas vezes no mesmo termo e eleger um líder sem as últimas vendas. De tempos a tempos o log é trocado por um *snapshot* (`raft.snapshot`), que é também o que recebe uma réplica que perdeu o disco.
+- **Leituras:** `GET /inventory/{event_id}` lê a cópia da réplica que recebeu o pedido, que num seguidor pode estar atrasada uns milissegundos. As reservas decidem-se sempre pelo log.
 
 No cluster local: `kubectl port-forward svc/inventory -n ticketmei 8005:8005`.
 
@@ -395,10 +414,12 @@ A entrega é **at-least-once**: nenhuma notificação se perde, mas, se o Notifi
 | Inventory    | `inventory_releases_total`                                                                     | Counter   | `result` (`released`, `noop`)       |
 | Inventory    | `inventory_available_tickets`                                                                  | Gauge     | `event_id`                              |
 | Inventory    | `inventory_requests_total`, `inventory_request_duration_seconds`                             | Counter, Histogram | `endpoint`, `http_status`      |
+| Inventory (Raft) | `raft_is_leader` (1 = líder, 0 = seguidor), `raft_current_term`, `raft_commit_index`       | Gauge     | `node`                                  |
+| Inventory (Raft) | `raft_replication_latency_seconds` (medido no líder: do comando até a maioria o ter)        | Histogram | `node`                                  |
 | RabbitMQ     | `rabbitmq_detailed_queue_messages_ready`, `..._unacked` (tamanho da fila) e métricas gerais | —        | `queue`, ...                            |
 
 - O label `endpoint` guarda o template da rota (`/events`, `/events/{event_id}`) e não o caminho real, para que cada id não crie uma série temporal nova (cardinalidade controlada). Caminhos inexistentes ficam agrupados em `unmatched`.
-- Os pedidos a `/metrics` e `/health` não são contabilizados, para que as métricas reflitam apenas tráfego de clientes.
+- Os pedidos a `/metrics`, `/health` e `/ready` não são contabilizados, para que as métricas reflitam apenas tráfego de clientes.
 - Os buckets do histograma do Gateway estão concentrados à volta dos 200 ms (o threshold do teste de carga), para que o p95/p99 calculado seja preciso nessa zona. Os do Catalog estão abaixo de 100 ms, porque o Catalog responde a partir de memória.
 
 ### Prometheus

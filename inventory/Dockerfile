@@ -14,7 +14,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-COPY main.py .
+COPY main.py raft.py ./
 # Stock inicial fora de /app/data: o volume montado nessa pasta escondia-o
 COPY data/stock.json ./stock.json
 ENV STOCK_FILE=/app/stock.json
@@ -26,7 +26,8 @@ RUN useradd --create-home --uid 10001 appuser \
     && chown appuser /app/data
 USER appuser
 
-# Base de dados do Inventory (ficheiro SQLite dentro do volume montado em /app/data)
+# Base de dados do Inventory (ficheiro SQLite dentro do volume montado em /app/data). No modo Raft, é nessa
+# pasta que fica o log da réplica.
 ENV INVENTORY_DB_PATH=/app/data/inventory.db
 
 EXPOSE 8005
@@ -37,7 +38,7 @@ HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
 
 # Um só processo (WEB_CONCURRENCY=1): as escritas no SQLite ficam em fila num só processo, o que é
 # simples e seguro (e no cluster global o disco é NFS, onde vários escritores dão "database is locked").
-# O serviço recusa arrancar com mais. As 3 réplicas só chegam com o Raft (B4).
+# O serviço recusa arrancar com mais. Para haver várias réplicas usa-se o Raft (RAFT_NODES, porta 4321).
 ENV WEB_CONCURRENCY=1
 
 CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port 8005 --workers \"$WEB_CONCURRENCY\" --no-access-log"]
