@@ -1,0 +1,32 @@
+# Teste k6 das sagas (Parte II, Fase 2): 1000 compradores no mesmo segundo para 20 bilhetes e, a seguir,
+# compras com o Payment a 50% de erros (compensações). No fim compara as bases de dados do Order, do
+# Payment e do Inventory. Corre-se à mão com:   .\k8s-tools\k6.ps1 sagas
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: k6-sagas
+  namespace: ticketmei
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: k6
+          image: grafana/k6:0.49.0
+          args: ["run", "/scripts/saga-test.js"]
+          env:
+            - name: ORDER_URL
+              value: http://order:8002
+            - name: PAYMENT_URL
+              value: http://payment:8004
+            - name: INVENTORY_URL
+              value: http://inventory:8005
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+      volumes:
+        - name: scripts
+          configMap:
+            name: k6-scripts
