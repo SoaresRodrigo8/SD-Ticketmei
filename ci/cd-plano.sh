@@ -14,7 +14,7 @@
 set -euo pipefail
 
 SERVICES="catalog api-gateway order notification payment inventory"
-REGISTRY="${REGISTRY:-ghcr.io/joaopsvieira/ticketmei}"
+REGISTRY="${REGISTRY:-ghcr.io/soaresrodrigo8/ticketmei}"
 OUTPUT="${GITHUB_OUTPUT:-/dev/stdout}"
 
 include="[]"

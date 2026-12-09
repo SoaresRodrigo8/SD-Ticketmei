@@ -34,8 +34,8 @@ permissions:
   packages: write   # publicar as imagens no GHCR
 
 env:
-  # As imagens ficam em ghcr.io/joaopsvieira/ticketmei-<serviço> (o GHCR exige minúsculas)
-  REGISTRY: ghcr.io/joaopsvieira/ticketmei
+  # As imagens ficam em ghcr.io/soaresrodrigo8/ticketmei-<serviço> (o GHCR exige minúsculas)
+  REGISTRY: ghcr.io/soaresrodrigo8/ticketmei
 
 jobs:
   plano:

@@ -34,7 +34,7 @@ spec:
       containers:
         - name: api-gateway
           # A pipeline de CD (.github/workflows/cd.yml)
-          image: ghcr.io/joaopsvieira/ticketmei-api-gateway:ae6f7181159d74f6b7399210997c25a5a110dfcb
+          image: ghcr.io/soaresrodrigo8/ticketmei-api-gateway:local
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
