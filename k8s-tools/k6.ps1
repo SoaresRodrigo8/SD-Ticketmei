@@ -7,10 +7,12 @@
 #   .\k8s-tools\k6.ps1 cb         -> k6/circuit-breaker-test.js (POST /orders 50/s durante 6 min, falhas aos 2m..4m)
 #   .\k8s-tools\k6.ps1 raft       -> k6/raft-test.js (100 utilizadores a reservar no Inventory durante 90 s;
 #                                    a meio, noutro terminal: .\k8s-tools\raft.ps1 -MatarLider)
+#   .\k8s-tools\k6.ps1 sagas      -> k6/saga-test.js (1000 compradores para 20 bilhetes; depois compras com o
+#                                    Payment a 50% de erros; no fim compara as bases de dados, ~2 min)
 
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("eventos", "compras", "limite", "cb", "raft")]
+    [ValidateSet("eventos", "compras", "limite", "cb", "raft", "sagas")]
     [string]$Teste
 )
 
