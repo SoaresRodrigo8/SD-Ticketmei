@@ -668,6 +668,7 @@ kubectl port-forward svc/argocd-server -n argocd 8443:443   # interface em https
 ```powershell
 .\k8s-tools\k6.ps1 eventos   # GET /events, até 500 utilizadores virtuais
 .\k8s-tools\k6.ps1 compras   # POST e GET /orders, 50 utilizadores virtuais
+.\k8s-tools\k6.ps1 cb        # 50 compras/s durante 6 min, com falhas no Payment a meio (ver "Circuit breaker no cluster")
 .\k8s-tools\k6.ps1 raft      # reservas no Inventory, 100 utilizadores virtuais, com a falha do líder a meio
 .\k8s-tools\k6.ps1 sagas     # 1000 compradores para 20 bilhetes e compensações (ver "Sagas no cluster")
 ```
@@ -735,6 +736,34 @@ push no main ─► CD (.github/workflows/cd.yml)
 Configuração em `k8s/api-gateway.yaml`: `REDIS_URL`, `RATE_LIMIT_PER_SECOND`, `RATE_LIMIT_BURST`.
 
 Demonstração: `.\k8s-tools\k6.ps1 limite` (um cliente a tentar 20 compras por segundo durante 30 s: ~5/s aceites, o resto 429) e o dashboard **TicketMei - Kubernetes** no Grafana.
+
+## Circuit breaker no cluster
+
+```powershell
+.\k8s-tools\k6.ps1 cb        # ~6 min; correr com o resto parado
+```
+
+O teste (`k6/circuit-breaker-test.js`) faz 50 compras por segundo durante 6 minutos, diretamente no Order. Aos 2 minutos injeta 80% de erros no Payment e aos 4 minutos repõe-no. Antes de começar, tira as falhas que possam ter ficado, fecha o circuito (compra até ter um 201) e repõe o stock dos 4 eventos: as 18 000 compras gastam ~45 000 bilhetes.
+
+Resultados no Docker Desktop (tempos dos logs do Order e do Payment):
+
+| Hora | O que aconteceu |
+| --- | --- |
+| 22:50:41,945 | Falha injetada no Payment (80% de erros) |
+| 22:50:42,124 | **CLOSED → OPEN, 0,18 s depois** |
+| a cada 15 s | OPEN → HALF_OPEN: uma compra de teste. Falhou quase sempre, e o circuito voltou a abrir; uma vez passou (havia 20% de hipóteses), fechou e voltou a abrir 0,11 s depois |
+| 22:52:41,916 | Payment reposto |
+| 22:52:42,364 | **HALF_OPEN → CLOSED, 0,45 s depois** |
+
+| Intervalo | Respostas do `POST /orders` | Latência p50 | Latência p95 |
+| --- | --- | --- | --- |
+| Antes da falha | 3129 × 201 | 17 ms | 35 ms |
+| Circuito aberto | 5498 × 503, 1 × 502, 2 × 201 | 10 ms | 24 ms |
+| Depois da reposição | 5501 × 201 | 16 ms | 25 ms |
+
+- **A latência desce quando o circuito abre:** o Order responde 503 sem chamar o Payment (*fail-fast*).
+- **Só houve um 502:** o circuito abre ao fim de 5 falhas seguidas e, a partir daí, as compras que estavam a meio levam 503 na tentativa seguinte, em vez de esgotarem as 3 tentativas.
+- No total, 17 990 compras: 11 972 confirmadas, 1 com o pagamento falhado e 6015 recusadas com o circuito aberto, sem nenhum pedido falhado no k6. Dashboard: **TicketMei - Circuit Breaker**.
 
 ## Sagas no cluster
 
