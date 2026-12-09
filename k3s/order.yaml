@@ -51,7 +51,7 @@ spec:
       containers:
         - name: order
           # A pipeline de CD (.github/workflows/cd.yml) atualiza esta linha
-          image: ghcr.io/soaresrodrigo8/ticketmei-order:99d8bacaf70b17b47af53d60b99f63b74992e94e
+          image: ghcr.io/soaresrodrigo8/ticketmei-order:46759eecc7be550ad04fcfbb5cc749069227708b
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
