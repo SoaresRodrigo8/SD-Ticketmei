@@ -153,7 +153,7 @@ Configuração (variáveis de ambiente):
 | `CATALOG_URL`              | `http://localhost:8001`                  | Endereço do Catalog (no Compose: `http://catalog:8001`)                                                               |
 | `ORDER_URL`                | `http://localhost:8002`                  | Endereço do Order (no Compose: `http://order:8002`)                                                                   |
 | `CATALOG_TIMEOUT_SECONDS`  | `2`                                      | Tempo máximo à espera do Catalog                                                                                       |
-| `ORDER_TIMEOUT_SECONDS`    | `5`                                      | Tempo máximo à espera do Order. É maior do que o do Catalog porque o Order, lá dentro, chama o Catalog e o RabbitMQ. |
+| `ORDER_TIMEOUT_SECONDS`    | `10`                                     | Tempo máximo à espera do Order. É maior do que o do Catalog porque o Order, lá dentro, chama o Catalog, o Inventory e o Payment (com retries). |
 | `UPSTREAM_MAX_CONNECTIONS` | `100`                                    | Ligações TCP reutilizáveis para cada serviço, por processo                                                           |
 | `WEB_CONCURRENCY`          | `4` (no contentor)                       | Número de processos do Gateway                                                                                          |
 | `PROMETHEUS_MULTIPROC_DIR` | `/tmp/prometheus-metrics` (no contentor) | Pasta onde cada processo guarda as suas métricas, somadas no `/metrics`                                               |
