@@ -48,7 +48,7 @@ spec:
       containers:
         - name: notification
           # A pipeline de CD (.github/workflows/cd.yml)
-          image: ghcr.io/soaresrodrigo8/ticketmei-notification:local
+          image: ghcr.io/soaresrodrigo8/ticketmei-notification:be0a2304994d6140a33bc6bd0d7ff4f4b279b4c5
           imagePullPolicy: IfNotPresent
           env:
             - name: RABBITMQ_USER

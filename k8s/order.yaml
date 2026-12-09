@@ -51,7 +51,7 @@ spec:
       containers:
         - name: order
           # A pipeline de CD (.github/workflows/cd.yml)
-          image: ghcr.io/soaresrodrigo8/ticketmei-order:local
+          image: ghcr.io/soaresrodrigo8/ticketmei-order:99d8bacaf70b17b47af53d60b99f63b74992e94e
           imagePullPolicy: IfNotPresent
           env:
             - name: CATALOG_URL

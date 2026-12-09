@@ -29,7 +29,7 @@ spec:
       containers:
         - name: catalog
           # A pipeline de CD (.github/workflows/cd.yml)
-          image: ghcr.io/soaresrodrigo8/ticketmei-catalog:local
+          image: ghcr.io/soaresrodrigo8/ticketmei-catalog:1df2fe33c0c1c08d45e8abe1fb87ef669e077cb0
           imagePullPolicy: IfNotPresent
           env:
             - name: WEB_CONCURRENCY

@@ -38,7 +38,7 @@ spec:
       containers:
         - name: inventory
           # A pipeline de CD (.github/workflows/cd.yml) muda esta tag para o SHA do commit.
-          image: ghcr.io/soaresrodrigo8/ticketmei-inventory:local
+          image: ghcr.io/soaresrodrigo8/ticketmei-inventory:b21fcf7cfd3d6a22fb8bc07a4fa6182fb802f223
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
