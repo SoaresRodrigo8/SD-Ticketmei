@@ -223,7 +223,17 @@ def open_database(path: Path, journal_mode: str = "WAL") -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=5, isolation_level=None)  # isolation_level=None: cada comando é gravado logo
     conn.row_factory = sqlite3.Row
-    conn.execute(f"PRAGMA journal_mode={journal_mode}")
+    # Dois processos a converter a mesma base de dados nova para WAL ao mesmo tempo: o SQLite responde
+    # "locked" logo, sem esperar pelo timeout (esperar seria um impasse). Tenta outra vez durante até 5 s.
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            conn.execute(f"PRAGMA journal_mode={journal_mode}")
+            break
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
     conn.execute("PRAGMA synchronous=NORMAL" if journal_mode == "WAL" else "PRAGMA synchronous=FULL")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute(SCHEMA)

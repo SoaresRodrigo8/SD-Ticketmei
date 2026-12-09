@@ -7,6 +7,7 @@ os testes confirmam também que o stock volta ao valor inicial depois de uma com
 """
 
 import sqlite3
+import threading
 import time
 
 import pytest
@@ -384,6 +385,31 @@ def test_database_opens_in_both_journal_modes(tmp_path, mode):
     conn = main.open_database(tmp_path / "orders.db", mode)
     assert conn.execute("PRAGMA journal_mode").fetchone()[0].upper() == mode
     assert {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} >= {"orders", "sagas"}
+    conn.close()
+
+
+def test_two_processes_open_a_new_database_at_the_same_time(tmp_path):
+    """Com vários processos, todos abrem a base de dados nova no arranque (falhava na CI com "database is locked")."""
+    errors = []
+    for attempt in range(30):
+        path = tmp_path / f"orders-{attempt}.db"
+        barrier = threading.Barrier(2)
+
+        def open_after_barrier():
+            barrier.wait()
+            try:
+                main.open_database(path).close()
+            except sqlite3.OperationalError as error:
+                errors.append(str(error))
+
+        threads = [threading.Thread(target=open_after_barrier) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert errors == []
+    conn = main.open_database(tmp_path / "orders-0.db")
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     conn.close()
 
 
