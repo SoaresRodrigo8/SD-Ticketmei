@@ -1,0 +1,28 @@
+# Teste de falha do líder do Raft (Parte II, Fase 3): 100 utilizadores a reservar durante 90 s diretamente no
+# Inventory. Corre-se à mão com:   .\k8s-tools\k6.ps1 raft
+# e a meio, noutro terminal:       .\k8s-tools\raft.ps1 -MatarLider
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: k6-raft
+  namespace: ticketmei
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: k6
+          image: grafana/k6:0.49.0
+          args: ["run", "/scripts/raft-test.js"]
+          env:
+            - name: INVENTORY_URL
+              value: http://inventory:8005
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+      volumes:
+        - name: scripts
+          configMap:
+            name: k6-scripts

@@ -185,7 +185,10 @@ services:
       # Para voltar ao stock inicial (data/stock.json): docker compose down -v
       - inventory-data:/app/data
     networks:
-      - ticketmei-net
+      ticketmei-net:
+        # O nome onde o Prometheus procura as réplicas. Aqui é só uma, sem Raft; no cluster são três (k8s/)
+        aliases:
+          - inventory-replicas
 
 volumes:
   order-data:

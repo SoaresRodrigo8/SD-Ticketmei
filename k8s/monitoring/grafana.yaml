@@ -22,7 +22,7 @@ spec:
       annotations:
         # Resumo (hash) da fonte de dados, do fornecedor de dashboards e dos dashboards, escrito pelo
         # k8s-tools/gerar-configmaps.py. Se algum mudar, o pod é recriado com a versão nova.
-        ticketmei/config-hash: "b2a6f03f5dfa"
+        ticketmei/config-hash: "17f6585a38c9"
     spec:
       enableServiceLinks: false
       containers:

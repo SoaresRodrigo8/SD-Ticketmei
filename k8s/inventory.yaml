@@ -1,33 +1,104 @@
 # Inventory: stock de bilhetes de cada evento. O Order reserva aqui antes de cobrar (passo 1 da Saga)
 # e liberta os bilhetes se o pagamento falhar (compensação).
+#
+# No cluster local corre com o Raft (inventory/raft.py): três réplicas com o mesmo stock. Aguenta a perda de
+# uma; com duas em baixo não há maioria, e as reservas dão 503 em vez de se arriscar vender a mais.
 
-# Disco persistente para a base de dados SQLite (equivale ao volume inventory-data do compose)
+# Um Service por réplica (inventory-0, inventory-1 e inventory-2), só para elas falarem umas com as outras. Um
+# pod que reinicia muda de IP; o IP do Service não muda, e o líder volta a ligar-se logo à réplica que regressa.
+# publishNotReadyAddresses: precisam umas das outras para ficarem prontas, por isso têm de se ver antes disso.
 apiVersion: v1
-kind: PersistentVolumeClaim
+kind: Service
 metadata:
-  name: inventory-data
+  name: inventory-0
   namespace: ticketmei
+  labels:
+    app: inventory
 spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 1Gi
+  publishNotReadyAddresses: true
+  selector:
+    statefulset.kubernetes.io/pod-name: inventory-0
+  ports:
+    - name: raft
+      port: 4321
+      targetPort: raft
+    - name: http
+      port: 8005
+      targetPort: http
 ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory-1
+  namespace: ticketmei
+  labels:
+    app: inventory
+spec:
+  publishNotReadyAddresses: true
+  selector:
+    statefulset.kubernetes.io/pod-name: inventory-1
+  ports:
+    - name: raft
+      port: 4321
+      targetPort: raft
+    - name: http
+      port: 8005
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory-2
+  namespace: ticketmei
+  labels:
+    app: inventory
+spec:
+  publishNotReadyAddresses: true
+  selector:
+    statefulset.kubernetes.io/pod-name: inventory-2
+  ports:
+    - name: raft
+      port: 4321
+      targetPort: raft
+    - name: http
+      port: 8005
+      targetPort: http
+---
+# Service sem IP próprio: o nome inventory-replicas devolve o IP das três réplicas. É onde o Prometheus as
+# descobre, para recolher as métricas de cada uma (e o StatefulSet precisa de um).
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory-replicas
+  namespace: ticketmei
+  labels:
+    app: inventory
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: inventory
+  ports:
+    - name: http
+      port: 8005
+      targetPort: http
+---
+# StatefulSet e não Deployment: no Raft cada réplica é alguém em concreto. O nome e o disco (com o log e o voto
+# dela) têm de ser os mesmos depois de um reinício.
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: inventory
   namespace: ticketmei
   labels:
     app: inventory
 spec:
-  # Uma réplica com um só processo: um só escritor no SQLite (as 3 réplicas só chegam com o Raft)
-  replicas: 1
-  # Recreate: o pod antigo para antes de o novo arrancar, para nunca haver dois a escrever no mesmo
-  # ficheiro SQLite (no cluster global o disco é NFS). Nesses segundos o Order responde 503 e liberta
-  # "por segurança" as reservas que ficaram sem resposta.
-  strategy:
-    type: Recreate
+  serviceName: inventory-replicas
+  # Mudar este número obriga a mudar também a lista RAFT_NODES
+  replicas: 3
+  # Arrancam as três ao mesmo tempo: uma sozinha nunca ficava pronta, porque não tem maioria. As
+  # atualizações continuam a ser uma réplica de cada vez, e só avançam quando a anterior está pronta (/ready).
+  podManagementPolicy: Parallel
   selector:
     matchLabels:
       app: inventory
@@ -39,7 +110,7 @@ spec:
       enableServiceLinks: false
       # Regras "restricted" do cluster global (Pod Security): sem root, sem privilégios.
       # runAsUser é obrigatório porque o Dockerfile define o utilizador pelo nome (appuser, uid 10001).
-      # fsGroup: o disco passa a pertencer ao grupo 10001, para o appuser poder criar o inventory.db.
+      # fsGroup: o disco passa a pertencer ao grupo 10001, para o appuser poder escrever o log.
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -58,26 +129,34 @@ spec:
             capabilities:
               drop: ["ALL"]
           env:
-            - name: INVENTORY_DB_PATH
-              value: /app/data/inventory.db
             - name: WEB_CONCURRENCY
               value: "1"
-            # WAL no cluster local; no global (disco NFS) usa-se DELETE
-            - name: SQLITE_JOURNAL_MODE
-              value: WAL
+            # O nome do pod (inventory-0, inventory-1, inventory-2) diz qual das réplicas é esta
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: RAFT_NODE
+              value: $(POD_NAME):4321
+            - name: RAFT_NODES
+              value: inventory-0:4321,inventory-1:4321,inventory-2:4321
           ports:
             - name: http
               containerPort: 8005
+            - name: raft
+              containerPort: 4321
           volumeMounts:
             - name: data
               mountPath: /app/data
+          # /ready: esta réplica já tem o stock atualizado. Só então recebe pedidos.
           readinessProbe:
             httpGet:
-              path: /health
+              path: /ready
               port: http
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
+          # /health não depende das outras réplicas: sem maioria, reiniciar os pods não ajudava
           livenessProbe:
             httpGet:
               path: /health
@@ -92,12 +171,20 @@ spec:
               memory: 64Mi
             limits:
               memory: 256Mi
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: inventory-data
+  # Um disco por réplica: data-inventory-0, data-inventory-1 e data-inventory-2
+  volumeClaimTemplates:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 256Mi
 ---
-# Nome "inventory" no DNS do cluster (http://inventory:8005). O Order chama-o aqui; não é exposto pelo Gateway.
+# Nome "inventory" no DNS do cluster (http://inventory:8005). O Order chama-o aqui, e o pedido vai para qualquer
+# uma das réplicas prontas (um seguidor reencaminha-o para o líder). Não é exposto pelo Gateway.
 apiVersion: v1
 kind: Service
 metadata:
