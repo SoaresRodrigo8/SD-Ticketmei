@@ -94,7 +94,7 @@ spec:
               memory: 512Mi
 ---
 # ClusterIP no cluster global (não há LoadBalancer para o nosso namespace): o endereço dentro do
-# cluster é http://api-gateway:8000. Para acesso de fora, ver a dúvida do Ingress à docente.
+# cluster é http://api-gateway:8000. De fora entra-se pelo Ingress, mais abaixo.
 apiVersion: v1
 kind: Service
 metadata:
@@ -110,3 +110,36 @@ spec:
     - name: http
       port: 8000
       targetPort: http
+---
+# Entrada de fora do cluster (rede da UMa ou VPN), pelo Traefik do k3s:
+#   http://grupo08.10.2.15.161.nip.io/events
+# Só as rotas dos clientes: o /metrics e o /health continuam acessíveis apenas dentro do cluster.
+# shortcut: o Gateway vê o IP do Traefik e não o do cliente, por isso os 5 pedidos/s do rate limiter
+# são partilhados por todos os que entram por aqui; rever se for preciso um limite por cliente.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api-gateway
+  namespace: grupo08
+  labels:
+    app: api-gateway
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: grupo08.10.2.15.161.nip.io
+      http:
+        paths:
+          - path: /events
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway
+                port:
+                  name: http
+          - path: /orders
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway
+                port:
+                  name: http
