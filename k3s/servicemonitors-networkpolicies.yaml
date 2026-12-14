@@ -33,17 +33,11 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # 1. O Prometheus (namespace monitoring) lê o /metrics
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: monitoring
-      ports:
+    # O Gateway é a porta de entrada: a porta 8000 aceita qualquer origem (o Traefik do Ingress, o
+    # Prometheus e os nossos pods). Os outros serviços continuam fechados.
+    - ports:
         - protocol: TCP
           port: 8000
-    # 2. Os outros pods do nosso namespace (ex.: Gateway -> Catalog/Order, Order -> Payment)
-    - from:
-        - podSelector: {}
 
 ---
 # catalog
