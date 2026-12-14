@@ -1,7 +1,44 @@
 # ServiceMonitor (Prometheus partilhado da UMa recolhe o /metrics) e NetworkPolicy por serviço.
 # Baseado no template da docente. Os Services já existem em cada ficheiro do serviço
 # (porta com o nome "http", label app: <serviço>), por isso aqui não se repetem.
-# O Redis não expõe /metrics, por isso não tem ServiceMonitor nem NetworkPolicy.
+# O Redis não expõe /metrics, por isso não tem ServiceMonitor; usa só a NetworkPolicy do namespace.
+
+---
+# Comunicação entre os nossos pods. No cluster global o Gateway não chegava ao Catalog, ao Order nem ao
+# Redis (ligação recusada), apesar de o DNS e o RabbitMQ funcionarem, o que aponta para uma regra do
+# namespace que não deixa os nossos pods falarem entre si. Esta autoriza só o que eles usam. As
+# NetworkPolicies somam-se, por isso as dos serviços, mais abaixo, continuam a valer.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-namespace
+  namespace: grupo08
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector: {}
+  egress:
+    # 1. Os outros pods do nosso namespace
+    - to:
+        - podSelector: {}
+    # 2. DNS (os nomes dos serviços)
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 3. RabbitMQ partilhado
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: rabbitmq-system
+      ports:
+        - protocol: TCP
+          port: 5672
 
 ---
 # api-gateway
