@@ -48,7 +48,7 @@ metadata:
   name: api-gateway
   namespace: grupo08
   labels:
-    release: kube-prometheus-stack-prometheus   # tem de bater com o serviceMonitorSelector do Prometheus
+    release: kube-prometheus-stack   # tem de bater com o serviceMonitorSelector do Prometheus da UMa (nome da instalação Helm)
 spec:
   selector:
     matchLabels:
@@ -84,7 +84,7 @@ metadata:
   name: catalog
   namespace: grupo08
   labels:
-    release: kube-prometheus-stack-prometheus   # tem de bater com o serviceMonitorSelector do Prometheus
+    release: kube-prometheus-stack   # tem de bater com o serviceMonitorSelector do Prometheus da UMa (nome da instalação Helm)
 spec:
   selector:
     matchLabels:
@@ -126,7 +126,7 @@ metadata:
   name: order
   namespace: grupo08
   labels:
-    release: kube-prometheus-stack-prometheus   # tem de bater com o serviceMonitorSelector do Prometheus
+    release: kube-prometheus-stack   # tem de bater com o serviceMonitorSelector do Prometheus da UMa (nome da instalação Helm)
 spec:
   selector:
     matchLabels:
@@ -168,7 +168,7 @@ metadata:
   name: notification
   namespace: grupo08
   labels:
-    release: kube-prometheus-stack-prometheus   # tem de bater com o serviceMonitorSelector do Prometheus
+    release: kube-prometheus-stack   # tem de bater com o serviceMonitorSelector do Prometheus da UMa (nome da instalação Helm)
 spec:
   selector:
     matchLabels:
@@ -210,7 +210,7 @@ metadata:
   name: payment
   namespace: grupo08
   labels:
-    release: kube-prometheus-stack-prometheus   # tem de bater com o serviceMonitorSelector do Prometheus
+    release: kube-prometheus-stack   # tem de bater com o serviceMonitorSelector do Prometheus da UMa (nome da instalação Helm)
 spec:
   selector:
     matchLabels:
@@ -252,7 +252,7 @@ metadata:
   name: inventory
   namespace: grupo08
   labels:
-    release: kube-prometheus-stack-prometheus   # tem de bater com o serviceMonitorSelector do Prometheus
+    release: kube-prometheus-stack   # tem de bater com o serviceMonitorSelector do Prometheus da UMa (nome da instalação Helm)
 spec:
   selector:
     matchLabels:
