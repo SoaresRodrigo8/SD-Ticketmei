@@ -16,46 +16,54 @@ Projeto da unidade curricular de **Sistemas Distribuídos** — Mestrado em Enge
 
 ## Estado das fases
 
-| Fase | Prazo      | Conteúdo                                                         | Estado                                                                                 |
-| ---- | ---------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| 1    | 21/10/2026 | API Gateway + Catalog, Docker Compose, Prometheus, Grafana        | Concluída (o p95 < 200 ms foi cumprido na fase 2, com vários processos por serviço) |
-| 2    | 28/10/2026 | Order + Notification, RabbitMQ                                    | Concluída                                                                             |
-| 3    | 04/11/2026 | Kubernetes, GitHub Actions + GHCR, ArgoCD, rate limiter com Redis | Concluída                                                                             |
+| Parte | Fase           | Prazo      | Conteúdo                                                                                      | Estado                                                                                 |
+| ----- | -------------- | ---------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| I     | 1              | 21/10/2026 | API Gateway + Catalog, Docker Compose, Prometheus, Grafana                                     | Concluída (o p95 < 200 ms foi cumprido na fase 2, com vários processos por serviço) |
+| I     | 2              | 28/10/2026 | Order + Notification, RabbitMQ                                                                 | Concluída                                                                             |
+| I     | 3              | 04/11/2026 | Kubernetes, GitHub Actions + GHCR, ArgoCD, rate limiter com Redis                              | Concluída                                                                             |
+| II    | 1              | 25/11/2026 | Payment, circuit breaker com retry e jitter no Order, teste k6 do circuit breaker            | Concluída ([resultados](#circuit-breaker-no-cluster))                                 |
+| II    | 2              | 16/12/2026 | Inventory, Saga orquestrada, cluster local e global, teste k6 das sagas                       | Concluída ([sagas](#sagas-no-cluster), [cluster global](#cluster-global-k3s-da-uma))  |
+| II    | 3 (opcional)   | 16/12/2026 | Raft: três réplicas do Inventory                                                               | Concluída no cluster local ([resultados](#raft-no-cluster))                           |
 
-## Arquitetura (Fases 1 e 2)
+## Arquitetura
 
 ```mermaid
 flowchart LR
     client["Cliente / k6"] -->|HTTP| gw["API Gateway<br/>:8000"]
+    gw --- redis[("Redis<br/>rate limiter")]
     gw -->|"HTTP síncrono"| cat["Catalog<br/>:8001"]
-    gw -->|"HTTP síncrono"| ord["Order<br/>:8002"]
-    ord -->|"HTTP síncrono<br/>(preço do evento)"| cat
-    cat --- events[("events.json")]
-    ord --- db[("SQLite<br/>orders.db")]
-    ord -->|"HTTP síncrono<br/>(circuit breaker + retry)"| pay["Payment<br/>:8004"]
-    ord -->|"OrderCreated"| mq[["RabbitMQ<br/>orders.exchange → fila order_created"]]
+    gw -->|"HTTP síncrono"| ord["Order<br/>:8002<br/>orquestra a Saga"]
+    ord -->|"preço do evento"| cat
+    ord -->|"passo 1: reservar<br/>(compensação: libertar)"| inv["Inventory<br/>:8005<br/>3 réplicas Raft no cluster local"]
+    ord -->|"passo 2: cobrar<br/>(circuit breaker + retry)"| pay["Payment<br/>:8004"]
+    ord -->|"passo 3: OrderCreated"| mq[["RabbitMQ<br/>orders.exchange → fila order_created"]]
     mq -->|"assíncrono"| notif["Notification<br/>:8003"]
+    cat --- events[("events.json")]
+    ord --- odb[("SQLite<br/>orders.db")]
+    inv --- idb[("SQLite<br/>inventory.db")]
+    pay --- pdb[("SQLite<br/>payments.db")]
     notif --- log[("notifications.log")]
 
-    prom["Prometheus<br/>:9090"] -.-> gw & cat & ord & notif & mq & cadv["cAdvisor<br/>:8080"]
+    prom["Prometheus<br/>:9090"] -.-> gw & cat & ord & inv & pay & notif & mq
     graf["Grafana<br/>:3000"] -->|PromQL| prom
 ```
 
 As linhas tracejadas são o Prometheus a recolher métricas (*scrape*) de cada componente.
 
-- Todo o tráfego dos clientes entra pelo **API Gateway**, que encaminha os pedidos de forma **síncrona**: os eventos para o **Catalog** e as compras para o **Order**.
-- O **Order** pergunta ao Catalog o preço do evento (síncrono), grava a compra como `PENDING` e cobra-a no **Payment** (síncrono, através de um *circuit breaker* com *retry* e *jitter*). Se o pagamento correr bem, a compra fica `CONFIRMED`, a mensagem `OrderCreated` é publicada na exchange `orders.exchange` do **RabbitMQ** e a resposta é **201 Created**, sem esperar pelo email.
+- Todo o tráfego dos clientes entra pelo **API Gateway**, que encaminha os pedidos de forma **síncrona**: os eventos para o **Catalog** e as compras para o **Order**. As compras passam primeiro por um **rate limiter** (5 por segundo por IP), com os contadores no **Redis**.
+- O **Order** pergunta ao Catalog o preço do evento, grava a compra como `PENDING` e orquestra a **Saga**: (1) reserva os bilhetes no **Inventory**; (2) cobra no **Payment**, através de um *circuit breaker* com *retry* e *jitter*; (3) confirma a compra (`CONFIRMED`), publica a mensagem `OrderCreated` na exchange `orders.exchange` do **RabbitMQ** e responde **201 Created**, sem esperar pelo email. Se o pagamento falhar ou o circuito estiver aberto, a compensação liberta os bilhetes no Inventory e a compra fica `CANCELLED`.
 - O **Notification** consome a fila `order_created` de forma **assíncrona** e simula o envio do email de confirmação.
-- Cada serviço tem acesso exclusivo aos seus dados: o Catalog ao `events.json`, o Order à sua base de dados SQLite, o Notification ao seu log de entregas.
-- O **Prometheus** recolhe as métricas de todos os serviços, do RabbitMQ e do cAdvisor. O **Grafana** arranca com o datasource e os dashboards configurados (provisioning).
-- Todos os componentes correm em contentores, orquestrados com Docker Compose numa rede própria (`ticketmei-net`).
+- Cada serviço tem acesso exclusivo aos seus dados: o Catalog ao `events.json`, o Order, o Payment e o Inventory às suas bases de dados SQLite, o Notification ao seu log de entregas.
+- No cluster local o Inventory corre com **três réplicas e Raft**: o stock é replicado e uma réplica pode falhar sem parar as vendas.
+- O **Prometheus** recolhe as métricas de todos os serviços e do RabbitMQ (no compose e no cluster local também do cAdvisor). O **Grafana** arranca com o datasource e os dashboards configurados (provisioning).
+- Tudo corre em contentores: no Docker Compose (desenvolvimento e CI), no Kubernetes do Docker Desktop (cluster local, `k8s/`) e no k3s da UMa (cluster global, `k3s/`).
 
 ## Estrutura do repositório
 
 ```
 .
 ├── .github/workflows/ci.yml      # Pipeline de CI (GitHub Actions)
-├── .github/workflows/cd.yml      # Pipeline de CD: imagens no GHCR e tags em k8s/ (fase 3)
+├── .github/workflows/cd.yml      # Pipeline de CD: imagens no GHCR e tags em k8s/ e k3s/
 ├── ci/
 │   ├── smoke-test.sh             # Smoke test do sistema completo (usado pelo CI)
 │   └── cd-plano.sh, cd-atualizar-manifestos.sh   # Passos da CD
@@ -71,14 +79,18 @@ As linhas tracejadas são o Prometheus a recolher métricas (*scrape*) de cada c
 │   └── prometheus.yml            # Configuração de scraping
 ├── grafana/
 │   ├── provisioning/             # Datasource e provider de dashboards
-│   └── dashboards/               # dashboard1.json, catalog.json, order-notification.json, rabbitmq-overview.json, kubernetes.json, circuit-breaker.json, raft.json
+│   ├── dashboards/               # dashboard1.json, catalog.json, order-notification.json, rabbitmq-overview.json, kubernetes.json, circuit-breaker.json, sagas.json, raft.json
+│   └── global/                   # Dashboards para o Grafana da UMa (circuit breaker e sagas)
 ├── k6/
-│   ├── load-test.js              # Teste de carga dos eventos (fornecido pela docente)
+│   ├── load-test.js              # Teste de carga dos eventos
 │   ├── orders-test.js            # Teste de carga das compras
 │   ├── rate-limit-test.js        # Demonstração do rate limiter (429)
+│   ├── circuit-breaker-test.js   # 50 compras/s com falhas no Payment a meio (Parte II)
+│   ├── saga-test.js              # 1000 compradores para 20 bilhetes e compensações (Parte II)
 │   └── raft-test.js              # Falha do líder do Raft com 100 utilizadores a reservar
-├── k8s/                          # Manifestos Kubernetes, sincronizados pelo Argo CD (fase 3)
-│   └── monitoring/               # Prometheus, Grafana e cAdvisor no cluster
+├── k8s/                          # Manifestos do cluster local, sincronizados pelo Argo CD
+│   └── monitoring/               # Prometheus, Grafana e cAdvisor no cluster local
+├── k3s/                          # Manifestos do cluster global (k3s da UMa, namespace grupo08)
 ├── argocd/application.yaml       # Application do Argo CD (aplicada uma vez)
 ├── k8s-tools/                    # Imagens locais, gerador de ConfigMaps, Jobs do k6 no cluster e raft.ps1 (estado das réplicas)
 ├── docs/img/                     # Capturas de ecrã usadas neste README
@@ -427,7 +439,7 @@ A entrega é **at-least-once**: nenhuma notificação se perde, mas, se o Notifi
 
 O Prometheus faz *scrape* (pull) de 5 em 5 segundos dos targets definidos em `prometheus/prometheus.yml`: `api-gateway:8000`, `catalog:8001`, `order:8002`, `notification:8003`, as réplicas do Inventory (o nome `inventory-replicas` devolve o IP de cada uma), `cadvisor:8080` e o RabbitMQ (`rabbitmq:15692`) em dois jobs: `rabbitmq` (métricas gerais, em `/metrics`) e `rabbitmq-queues` (métricas por fila, em `/metrics/detailed`). O plugin de métricas do RabbitMQ vem ativo na imagem oficial.
 
-Em http://localhost:9090/targets os três targets devem aparecer como **UP**:
+Em http://localhost:9090/targets todos os targets devem aparecer como **UP**:
 
 ![Targets do Prometheus](docs/img/prometheus-targets.png)
 
@@ -442,7 +454,7 @@ O Grafana é configurado por ficheiros (*provisioning*), montados no contentor p
 
 Dashboards:
 
-**TicketMei - P1** (`dashboard1.json`, fornecido pela docente): monitoriza o Gateway segundo o método RED (*Rate, Errors, Duration*) e os recursos dos contentores.
+**TicketMei - P1** (`dashboard1.json`): monitoriza o Gateway segundo o método RED (*Rate, Errors, Duration*) e os recursos dos contentores.
 
 | Painel                          | Query                                                                                        | O que mostra                                       |
 | ------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------- |
@@ -531,7 +543,7 @@ docker compose run --rm k6 run --stage 30s:200,60s:200,10s:0 orders-test.js
 | Compras criadas                                     | 31042                              |
 | Latência p95 (threshold: < 200 ms)                 | 24.92 ms                           |
 | Pedidos falhados (threshold: < 1%)                  | 0.00 %                             |
-| Compras na base de dados = notificações enviadas? | Sim (47 Mil (Realizados 2 Testes)) |
+| Compras na base de dados = notificações enviadas? | Sim (47 mil, somando 2 execuções)  |
 
 ![Resumo do k6 das compras](docs/img/k6-compras.png)
 
@@ -573,7 +585,7 @@ Fase 2:
 - **Fase 2: o preço vem do Catalog** (pedido síncrono do Order ao Catalog), nunca do cliente.
 - **Fase 2: `aio-pika` para o RabbitMQ**, com religação automática, *publisher confirms* no Order e *ack* manual com *prefetch* no Notification.
 - **Fase 2: a compra é gravada antes de publicar a mensagem.** Na Parte I, se a publicação falhasse, ficava `FAILED` (503); na Parte II a compra já está paga quando é publicada, por isso continua `CONFIRMED` e só o email se perde. Limitação conhecida: se o Order morrer exatamente entre gravar e publicar, a compra fica `PENDING` sem mensagem (*dual write*). A solução seria o padrão *Transactional Outbox*.
-- **Parte II: circuit breaker escrito à mão** (`order/circuit_breaker.py`, cerca de 80 linhas) em vez de uma biblioteca: é fácil de testar e de explicar, e dá controlo direto sobre as métricas. Retry com *full jitter* e timeout de 1 s por tentativa, para o pior caso (~3,3 s) ficar abaixo dos 5 s que o Gateway espera pelo Order.
+- **Parte II: circuit breaker escrito à mão** (`order/circuit_breaker.py`, cerca de 80 linhas) em vez de uma biblioteca: é fácil de testar e de explicar, e dá controlo direto sobre as métricas. Retry com *full jitter* e timeout de 1 s por tentativa, para o pior caso (~3,3 s) ficar abaixo dos 10 s que o Gateway espera pelo Order.
 - **Fase 2: o Gateway passa as respostas 502/503/504 dos serviços tal como vêm**, porque são o serviço a explicar o que falhou. Só um 500 (erro inesperado) é convertido em 502.
 - **Pipeline de CI (GitHub Actions)**: testes de todos os serviços (com um RabbitMQ verdadeiro), build das imagens, arranque do Compose, smoke test e testes k6 com carga reduzida.
 
@@ -581,7 +593,7 @@ Fase 2:
 
 O pipeline `.github/workflows/ci.yml` corre em cada push para o `main`, em cada Pull Request e à mão (separador **Actions** → **CI** → **Run workflow**):
 
-1. **Testes**: um job por serviço (Catalog, API Gateway, Order, Notification), com um RabbitMQ e um Redis verdadeiros para os testes de integração.
+1. **Testes**: um job por serviço (Catalog, API Gateway, Order, Notification, Payment e Inventory), com um RabbitMQ e um Redis verdadeiros para os testes de integração.
 2. **Docker Compose e k6**, só se os testes passarem:
    - valida o `docker-compose.yml` e constrói as imagens;
    - arranca os serviços e espera que fiquem `healthy`;
@@ -590,7 +602,7 @@ O pipeline `.github/workflows/ci.yml` corre em cada push para o `main`, em cada 
    - se algum passo falhar, mostra os logs dos serviços.
 3. **Manifestos Kubernetes** (fase 3): valida `k8s/`, `k8s-tools/` e `argocd/` com o `kubeconform` (esquemas oficiais do Kubernetes e da `Application` do Argo CD) e confirma que os ConfigMaps da monitorização estão em dia.
 
-A entrega contínua (imagens no GHCR e tags em `k8s/`) está no `cd.yml`, descrita na secção da fase 3.
+A entrega contínua (imagens no GHCR e tags em `k8s/` e `k3s/`) está no `cd.yml`, descrita na secção da fase 3.
 
 ![Pipeline de CI](docs/img/github-actions.png)
 
@@ -646,9 +658,10 @@ A partir da Fase 3, todos os componentes correm no Kubernetes do Docker Desktop 
 | `k8s/order.yaml`        | PVC, Deployment, Service                                       | Base de dados SQLite no disco persistente                               |
 | `k8s/notification.yaml` | PVC, Deployment, Service                                       | Log de entregas no disco persistente                                    |
 | `k8s/inventory.yaml`    | StatefulSet (3 réplicas), PVC e Service por réplica, Service | Raft: ver [Raft no cluster](#raft-no-cluster)            |
+| `k8s/payment.yaml`      | PVC, Deployment (`Recreate`), Service                          | Base de dados SQLite no disco persistente                               |
 | `k8s/api-gateway.yaml`  | Deployment, Service LoadBalancer                               | Única entrada dos clientes: http://localhost:8000                      |
 
-Todos os serviços têm *readiness* e *liveness probes* no `/health` (a *readiness* do Inventory é no `/ready`), pedidos e limites de memória, e *rolling updates* sem interrupção (`maxUnavailable: 0`).
+Todos os serviços têm *readiness* e *liveness probes* no `/health` (a *readiness* do Inventory é no `/ready`), pedidos e limites de memória, e *rolling updates* sem interrupção (`maxUnavailable: 0`). As exceções são o Payment, com `Recreate`, para nunca haver dois processos com configurações de falhas diferentes, e o Inventory, que atualiza uma réplica de cada vez.
 
 ### GitOps com Argo CD
 
@@ -712,15 +725,16 @@ Para mudar um dashboard ou um alvo do Prometheus, altera-se o ficheiro original,
 push no main ─► CD (.github/workflows/cd.yml)
                  1. plano: que serviços têm código novo?
                  2. imagens: docker build + push para ghcr.io/soaresrodrigo8/ticketmei-<serviço>:<sha>
-                 3. manifestos: muda a tag em k8s/<serviço>.yaml e faz commit no main
+                 3. manifestos: muda a tag em k8s/<serviço>.yaml e k3s/<serviço>.yaml e faz commit no main
                                         │
                                         ▼
-                Argo CD vê o commit em k8s/ ─► rolling update no cluster
+                Argo CD local vê o commit em k8s/  ─► atualização no cluster local
+                Argo CD da UMa vê o commit em k3s/ ─► atualização no cluster global
 ```
 
-- **Deteção de alterações por serviço:** a versão do código de um serviço é o SHA do último commit que alterou a pasta dele; se for diferente da tag no manifesto, há uma imagem nova a publicar (`ci/cd-plano.sh`). Na primeira execução as tags são `:local`, por isso são publicados os 4 serviços.
+- **Deteção de alterações por serviço:** a versão do código de um serviço é o SHA do último commit que alterou a pasta dele; se for diferente da tag no manifesto, há uma imagem nova a publicar (`ci/cd-plano.sh`). Na primeira execução as tags são `:local`, por isso são publicados os 6 serviços.
 - **Tags com o SHA do commit** (nunca `latest`): cada versão no cluster corresponde a um commit, e o rollback é um `git revert`.
-- **Atualização automática dos manifestos:** `ci/cd-atualizar-manifestos.sh` muda só a linha `image:` do serviço e faz commit com o `GITHUB_TOKEN`. Os commits feitos com o `GITHUB_TOKEN` não disparam outros workflows, por isso não há ciclos.
+- **Atualização automática dos manifestos:** `ci/cd-atualizar-manifestos.sh` muda só a linha `image:` do serviço, em `k8s/` e em `k3s/`, e faz commit com o `GITHUB_TOKEN`. Os commits feitos com o `GITHUB_TOKEN` não disparam outros workflows, por isso não há ciclos.
 - Uma execução de cada vez (`concurrency`). Se uma falhar ou ficar por fazer, a seguinte apanha o que estiver em atraso.
 
 ### Rate limiter no API Gateway
@@ -820,7 +834,7 @@ No cluster local o Inventory corre com **três réplicas e Raft** (`k8s/inventor
 - **`inventory-0`, `inventory-1` e `inventory-2`**, um Service por réplica, servem para elas falarem entre si. Um pod que reinicia muda de IP, mas o IP do Service não muda.
 - **`inventory-replicas`** (sem IP próprio) é onde o Prometheus descobre as três.
 - **Atualizações:** uma réplica de cada vez, e a seguinte só depois de a anterior ter o stock atualizado (`/ready`). Nunca ficam duas em baixo, por isso há sempre maioria.
-- **No cluster global** o Inventory continua com uma réplica e SQLite: a quota do grupo só permite 2 PVCs, e o Raft precisa de um disco por réplica.
+- **No cluster global** o Inventory continua com uma réplica e SQLite: a quota do grupo só permite 2 PVCs, e o Raft precisa de um disco por réplica (ver [Cluster global](#cluster-global-k3s-da-uma)).
 
 ### Teste da falha do líder
 
@@ -846,3 +860,60 @@ O teste vende 12 000 bilhetes. Quem não tem resposta repete a reserva com o mes
 ![Dashboard TicketMei - Raft durante a falha do líder](docs/img/dashboard-raft.png)
 
 No dashboard **TicketMei - Raft**: a `inventory-0` era o líder e foi morta às 23:34:45, a `inventory-2` assumiu logo a seguir, e a `inventory-0` regressou como seguidor e recuperou o atraso do log.
+
+## Cluster global (k3s da UMa)
+
+O mesmo sistema corre no cluster k3s da UMa, no namespace `grupo08`, acessível só pela rede da UMa ou por VPN. Os manifestos estão numa pasta própria: `k8s/` para o cluster local e `k3s/` para o global.
+
+|                      | Cluster local (Docker Desktop)                     | Cluster global (k3s da UMa)                                                                                                     |
+| -------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Manifestos           | `k8s/`                                             | `k3s/`                                                                                                                          |
+| Namespace            | `ticketmei`                                        | `grupo08` (já existe; os manifestos não o criam)                                                                               |
+| Argo CD              | o nosso (`argocd/application.yaml`)                | http://argocd.10.2.15.161.nip.io: aplicação `grupo08-ticketmei`, pasta `k3s`, sincronização automática com *prune* e *self heal* |
+| Entrada dos clientes | http://localhost:8000 (Service LoadBalancer)       | http://grupo08.10.2.15.161.nip.io (Ingress do Traefik, só `/events` e `/orders`)                                               |
+| RabbitMQ             | o nosso (`k8s/rabbitmq.yaml`)                      | partilhado: `rabbitmq.rabbitmq-system.svc.cluster.local:5672`, vhost `/grupo08`, credenciais no Secret `grupo08-user-user-credentials` |
+| Prometheus e Grafana | os nossos (`k8s/monitoring/`)                      | partilhados: um ServiceMonitor por serviço e os dashboards na pasta Grupo08 de http://grafana.10.2.15.161.nip.io               |
+| Discos               | `hostpath`                                         | `nfs-csi`, com `Prune=false`; SQLite em modo `DELETE` (o modo WAL não funciona bem em NFS)                                     |
+| Inventory            | 3 réplicas com Raft (StatefulSet)                  | 1 réplica com SQLite num `emptyDir`: a quota só permite 2 PVCs, usados pelo Order e pelo Payment                              |
+| Segurança            | sem regras impostas pelo cluster                   | Pod Security *restricted*: sem root, `runAsUser` explícito, sem privilégios nem `hostPath` (por isso não há cAdvisor)          |
+| Atualizações         | *rolling update* (o Payment usa `Recreate`)        | `Recreate` em todos: a quota de CPU não deixa existir o pod antigo e o novo ao mesmo tempo                                     |
+
+### Entrega contínua nos dois clusters
+
+O mesmo commit da CD muda a tag da imagem em `k8s/<serviço>.yaml` e em `k3s/<serviço>.yaml`. Cada Argo CD vê o commit e atualiza o seu cluster, por isso uma alteração no código chega aos dois sem `kubectl apply`. No cluster global não há acesso com `kubectl`: tudo entra pelo Git, e o estado e os logs veem-se no Argo CD.
+
+### Rede e monitorização
+
+- **Uma NetworkPolicy por serviço**, a partir do template do cluster global: deixa o Prometheus (namespace `monitoring`) ler o `/metrics` e os outros pods do namespace chamarem o serviço. A do Gateway aceita a porta 8000 de qualquer origem, porque é a entrada que o Traefik usa.
+- **`allow-same-namespace`**: o namespace também limita a saída dos pods. Sem esta regra, o DNS e o RabbitMQ funcionavam, mas o Gateway não chegava ao Catalog, ao Order nem ao Redis (ligação recusada). A regra autoriza só o que os pods usam: os outros pods do `grupo08`, o DNS e o RabbitMQ partilhado.
+- **ServiceMonitors** com a porta `http` e a label `release: kube-prometheus-stack`, que é a que o Prometheus da UMa procura (o nome da instalação Helm).
+- **Dashboards no Grafana da UMa** (pasta Grupo08): **TicketMei - Circuit Breaker** e **TicketMei - Sagas**, importados de `grafana/global/`. As queries filtram por `namespace="grupo08"`, e o datasource escolhe-se na importação.
+
+### Verificação (14 e 15/12/2026)
+
+```bash
+curl http://grupo08.10.2.15.161.nip.io/events
+curl -X POST http://grupo08.10.2.15.161.nip.io/orders -H "Content-Type: application/json" \
+  -d '{"customer_id": "cliente-1", "customer_email": "ana@exemplo.pt", "event_id": "evt-101", "quantity": 2}'
+```
+
+- Argo CD *Synced* e *Healthy* no último commit do `main`, com os 7 pods a correr.
+- `GET /events` → 200; a compra → **201 `CONFIRMED`**, e `GET /orders/{id}` → 200. O Notification enviou o email no mesmo segundo.
+- Prometheus da UMa: `up{namespace="grupo08"}` = 1 nos 6 serviços.
+- RabbitMQ: a fila `order_created` (durável, 1 consumidor) ligada a `orders.exchange` com a routing key `order.created`. Com 5 compras seguidas, as mensagens são publicadas pelo Order e confirmadas pelo Notification quase ao mesmo tempo, e a fila volta a 0:
+
+![Fila order_created no RabbitMQ do cluster global](docs/img/rabbitmq-global-fila.png)
+
+### Limitações no cluster global
+
+- O Inventory tem uma réplica num `emptyDir`: se o pod reiniciar, o stock volta ao `stock.json` e as reservas perdem-se. O Raft só corre no cluster local.
+- O log de emails do Notification também está num `emptyDir`. Perde-se num reinício, sem afetar o serviço.
+- Atrás do Ingress, o Gateway vê o IP do Traefik e não o do cliente, por isso as 5 compras por segundo do rate limiter são partilhadas por todos os clientes. O Gateway ignora o `X-Forwarded-For` de propósito, porque um cliente o pode inventar para fugir ao limite. A demonstração do rate limiter faz-se no cluster local.
+
+### Problemas encontrados
+
+| Sintoma                                                          | Causa                                                                                                                                       | Solução                                                                      |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Notification parado e a aplicação em *Progressing*             | O nó `k3s-worker-3` caiu e o pod antigo ficou em *Terminating*. Com `Recreate`, o Deployment espera que ele acabe antes de criar o novo | Apagar o pod à força (*force delete*) no Argo CD                             |
+| 502 em `/events` e `/orders`, com todos os pods *Healthy*        | A saída entre pods estava bloqueada no namespace. As *probes* vêm do nó, por isso cada pod parecia saudável                              | NetworkPolicy `allow-same-namespace`                                         |
+| Nenhuma métrica do `grupo08` no Grafana da UMa                  | Os ServiceMonitors tinham a label `release: kube-prometheus-stack-prometheus`                                                             | `release: kube-prometheus-stack`                                             |
