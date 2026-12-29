@@ -23,7 +23,7 @@ Projeto da unidade curricular de **Sistemas Distribuídos** — Mestrado em Enge
 | I     | 3              | 04/11/2026 | Kubernetes, GitHub Actions + GHCR, ArgoCD, rate limiter com Redis                              | Concluída                                                                             |
 | II    | 1              | 25/11/2026 | Payment, circuit breaker com retry e jitter no Order, teste k6 do circuit breaker            | Concluída ([resultados](#circuit-breaker-no-cluster))                                 |
 | II    | 2              | 16/12/2026 | Inventory, Saga orquestrada, cluster local e global, teste k6 das sagas                       | Concluída ([sagas](#sagas-no-cluster), [cluster global](#cluster-global-k3s-da-uma))  |
-| II    | 3 (opcional)   | 16/12/2026 | Raft: três réplicas do Inventory                                                               | Concluída no cluster local ([resultados](#raft-no-cluster))                           |
+| II    | 3 (opcional)   | 16/12/2026 | Raft: três réplicas do Inventory                                                               | Concluída nos dois clusters ([resultados](#raft-no-cluster))                          |
 
 ## Arquitetura
 
@@ -34,7 +34,7 @@ flowchart LR
     gw -->|"HTTP síncrono"| cat["Catalog<br/>:8001"]
     gw -->|"HTTP síncrono"| ord["Order<br/>:8002<br/>orquestra a Saga"]
     ord -->|"preço do evento"| cat
-    ord -->|"passo 1: reservar<br/>(compensação: libertar)"| inv["Inventory<br/>:8005<br/>3 réplicas Raft no cluster local"]
+    ord -->|"passo 1: reservar<br/>(compensação: libertar)"| inv["Inventory<br/>:8005<br/>3 réplicas Raft"]
     ord -->|"passo 2: cobrar<br/>(circuit breaker + retry)"| pay["Payment<br/>:8004"]
     ord -->|"passo 3: OrderCreated"| mq[["RabbitMQ<br/>orders.exchange → fila order_created"]]
     mq -->|"assíncrono"| notif["Notification<br/>:8003"]
@@ -54,7 +54,7 @@ As linhas tracejadas são o Prometheus a recolher métricas (*scrape*) de cada c
 - O **Order** pergunta ao Catalog o preço do evento, grava a compra como `PENDING` e orquestra a **Saga**: (1) reserva os bilhetes no **Inventory**; (2) cobra no **Payment**, através de um *circuit breaker* com *retry* e *jitter*; (3) confirma a compra (`CONFIRMED`), publica a mensagem `OrderCreated` na exchange `orders.exchange` do **RabbitMQ** e responde **201 Created**, sem esperar pelo email. Se o pagamento falhar ou o circuito estiver aberto, a compensação liberta os bilhetes no Inventory e a compra fica `CANCELLED`.
 - O **Notification** consome a fila `order_created` de forma **assíncrona** e simula o envio do email de confirmação.
 - Cada serviço tem acesso exclusivo aos seus dados: o Catalog ao `events.json`, o Order, o Payment e o Inventory às suas bases de dados SQLite, o Notification ao seu log de entregas.
-- No cluster local o Inventory corre com **três réplicas e Raft**: o stock é replicado e uma réplica pode falhar sem parar as vendas.
+- Nos dois clusters o Inventory corre com **três réplicas e Raft**: o stock é replicado e uma réplica pode falhar sem parar as vendas.
 - O **Prometheus** recolhe as métricas de todos os serviços e do RabbitMQ (no compose e no cluster local também do cAdvisor). O **Grafana** arranca com o datasource e os dashboards configurados (provisioning).
 - Tudo corre em contentores: no Docker Compose (desenvolvimento e CI), no Kubernetes do Docker Desktop (cluster local, `k8s/`) e no k3s da UMa (cluster global, `k3s/`).
 
@@ -80,7 +80,7 @@ As linhas tracejadas são o Prometheus a recolher métricas (*scrape*) de cada c
 ├── grafana/
 │   ├── provisioning/             # Datasource e provider de dashboards
 │   ├── dashboards/               # dashboard1.json, catalog.json, order-notification.json, rabbitmq-overview.json, kubernetes.json, circuit-breaker.json, sagas.json, raft.json
-│   └── global/                   # Dashboards para o Grafana da UMa (circuit breaker e sagas)
+│   └── global/                   # Versões para o Grafana da UMa (as do Kubernetes e do RabbitMQ já lá existem)
 ├── k6/
 │   ├── load-test.js              # Teste de carga dos eventos
 │   ├── orders-test.js            # Teste de carga das compras
@@ -326,7 +326,7 @@ Guarda o stock de bilhetes de cada evento (Parte II, Fase 2). O Order reserva aq
 
 | Variável               | Por omissão | Descrição                                                                                                                                  |
 | ----------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SQLITE_JOURNAL_MODE` | `WAL`      | `WAL` no cluster local; `DELETE` no global (disco NFS). Não se usa com Raft                                                             |
+| `SQLITE_JOURNAL_MODE` | `WAL`      | Modo do SQLite sem Raft: `WAL`, ou `DELETE` se o disco for NFS. Não se usa com Raft                                                             |
 | `WEB_CONCURRENCY`     | `1`        | Tem de ser 1                                                                                                                                 |
 | `RAFT_NODES`          | —           | Liga o Raft: os endereços de todas as réplicas, `host:porta` separados por vírgulas. Sem ela, o serviço é uma só réplica com SQLite |
 | `RAFT_NODE`           | —           | O endereço desta réplica (tem de estar em `RAFT_NODES`)                                                                                  |
@@ -681,12 +681,22 @@ kubectl port-forward svc/argocd-server -n argocd 8443:443   # interface em https
 ```powershell
 .\k8s-tools\k6.ps1 eventos   # GET /events, até 500 utilizadores virtuais
 .\k8s-tools\k6.ps1 compras   # POST e GET /orders, 50 utilizadores virtuais
-.\k8s-tools\k6.ps1 cb        # 50 compras/s durante 6 min, com falhas no Payment a meio (ver "Circuit breaker no cluster")
-.\k8s-tools\k6.ps1 raft      # reservas no Inventory, 100 utilizadores virtuais, com a falha do líder a meio
-.\k8s-tools\k6.ps1 sagas     # 1000 compradores para 20 bilhetes e compensações (ver "Sagas no cluster")
 ```
 
-O k6 corre num Job dentro do cluster e usa o endereço interno `http://api-gateway:8000`, tal como na rede do compose.
+O k6 corre num Job dentro do cluster. Estes dois testes usam o endereço interno `http://api-gateway:8000`, tal como na rede do compose.
+
+### Testes do circuit breaker, das sagas e do Raft
+
+Testam o sistema com falhas. Correm-se em PowerShell, na raiz do repositório, um de cada vez e com o resto parado.
+
+| Comando | O que faz | Onde se vê | Duração |
+| ------- | --------- | ---------- | ------- |
+| `.\k8s-tools\k6.ps1 cb` | **Circuit breaker.** 50 compras por segundo no Order. Aos 2 min põe o Payment a 80% de erros e aos 4 min repõe-no: o circuito abre, recusa compras com 503 sem chamar o Payment e volta a fechar | Dashboard **TicketMei - Circuit Breaker** ([resultados](#circuit-breaker-no-cluster)) | ~6 min |
+| `.\k8s-tools\k6.ps1 sagas` | **Sagas.** 1000 compradores ao mesmo tempo para 20 bilhetes; depois compras com o Payment a 50% de erros, que obrigam a libertar os bilhetes reservados. No fim compara as bases de dados do Order, do Payment e do Inventory | Dashboard **TicketMei - Sagas** ([resultados](#sagas-no-cluster)) | ~2 min |
+| `.\k8s-tools\k6.ps1 raft` | **Raft.** 100 utilizadores a reservar bilhetes diretamente no Inventory durante 90 s. No fim confirma que as três réplicas têm o mesmo stock | Dashboard **TicketMei - Raft** ([resultados](#raft-no-cluster)) | ~1,5 min |
+| `.\k8s-tools\raft.ps1 -MatarLider` | **Falha do líder.** Apaga o pod do líder do Raft e mostra a réplica que ficou no lugar dele. Corre-se noutro terminal, ~30 s depois de começar o `k6.ps1 raft` | No terminal e no dashboard **TicketMei - Raft** | segundos |
+
+Os scripts usam o `kubectl` e por isso correm só no cluster local. No cluster global não há acesso com `kubectl`, e o Ingress só deixa passar 5 compras por segundo.
 
 ### Correr sem o Argo CD (desenvolvimento)
 
@@ -827,14 +837,14 @@ No dashboard, durante o teste: às 21:13 a corrida, com as 1000 sagas quase toda
 
 ## Raft no cluster
 
-No cluster local o Inventory corre com **três réplicas e Raft** (`k8s/inventory.yaml`). O algoritmo e as decisões do serviço estão em [Raft: três réplicas com o mesmo stock](#raft-três-réplicas-com-o-mesmo-stock-fase-3-opcional).
+Nos dois clusters o Inventory corre com **três réplicas e Raft** (`k8s/inventory.yaml` e `k3s/inventory.yaml`). O algoritmo e as decisões do serviço estão em [Raft: três réplicas com o mesmo stock](#raft-três-réplicas-com-o-mesmo-stock-fase-3-opcional).
 
 - **StatefulSet, e não Deployment:** no Raft cada réplica é alguém em concreto. O nome (`inventory-0`, `inventory-1`, `inventory-2`) e o disco, com o log e o voto dela, têm de ser os mesmos depois de um reinício.
 - **`inventory`** é o Service que o Order usa, e não mudou: o pedido vai para qualquer réplica pronta.
 - **`inventory-0`, `inventory-1` e `inventory-2`**, um Service por réplica, servem para elas falarem entre si. Um pod que reinicia muda de IP, mas o IP do Service não muda.
-- **`inventory-replicas`** (sem IP próprio) é onde o Prometheus descobre as três.
+- **`inventory-replicas`** (sem IP próprio) é onde o Prometheus do cluster local descobre as três. No global, o ServiceMonitor descobre-as pelo Service `inventory`.
 - **Atualizações:** uma réplica de cada vez, e a seguinte só depois de a anterior ter o stock atualizado (`/ready`). Nunca ficam duas em baixo, por isso há sempre maioria.
-- **No cluster global** o Inventory continua com uma réplica e SQLite: a quota do grupo só permite 2 PVCs, e o Raft precisa de um disco por réplica (ver [Cluster global](#cluster-global-k3s-da-uma)).
+- **No cluster global** o log e o voto de cada réplica estão num `emptyDir`, porque a quota do grupo só permite 2 PVCs. Um contentor que reinicia mantém-nos; um pod apagado perde-os e recupera o stock a partir das outras réplicas (ver [Limitações](#limitações-no-cluster-global)). O `topologySpreadConstraints` espalha as réplicas pelos nós, para a falha de um nó só levar uma.
 
 ### Teste da falha do líder
 
@@ -874,9 +884,9 @@ O mesmo sistema corre no cluster k3s da UMa, no namespace `grupo08`, acessível 
 | RabbitMQ             | o nosso (`k8s/rabbitmq.yaml`)                      | partilhado: `rabbitmq.rabbitmq-system.svc.cluster.local:5672`, vhost `/grupo08`, credenciais no Secret `grupo08-user-user-credentials` |
 | Prometheus e Grafana | os nossos (`k8s/monitoring/`)                      | partilhados: um ServiceMonitor por serviço e os dashboards na pasta Grupo08 de http://grafana.10.2.15.161.nip.io               |
 | Discos               | `hostpath`                                         | `nfs-csi`, com `Prune=false`; SQLite em modo `DELETE` (o modo WAL não funciona bem em NFS)                                     |
-| Inventory            | 3 réplicas com Raft (StatefulSet)                  | 1 réplica com SQLite num `emptyDir`: a quota só permite 2 PVCs, usados pelo Order e pelo Payment                              |
+| Inventory            | 3 réplicas com Raft (StatefulSet)                  | 3 réplicas com Raft (StatefulSet), com o log num `emptyDir`: a quota só permite 2 PVCs, usados pelo Order e pelo Payment      |
 | Segurança            | sem regras impostas pelo cluster                   | Pod Security *restricted*: sem root, `runAsUser` explícito, sem privilégios nem `hostPath` (por isso não há cAdvisor)          |
-| Atualizações         | *rolling update* (o Payment usa `Recreate`)        | `Recreate` em todos: a quota de CPU não deixa existir o pod antigo e o novo ao mesmo tempo                                     |
+| Atualizações         | *rolling update* (o Payment usa `Recreate`)        | `Recreate`: a quota de CPU (1500m) não deixa existir o pod antigo e o novo ao mesmo tempo. O Inventory troca uma réplica de cada vez   |
 
 ### Entrega contínua nos dois clusters
 
@@ -887,7 +897,12 @@ O mesmo commit da CD muda a tag da imagem em `k8s/<serviço>.yaml` e em `k3s/<se
 - **Uma NetworkPolicy por serviço**, a partir do template do cluster global: deixa o Prometheus (namespace `monitoring`) ler o `/metrics` e os outros pods do namespace chamarem o serviço. A do Gateway aceita a porta 8000 de qualquer origem, porque é a entrada que o Traefik usa.
 - **`allow-same-namespace`**: o namespace também limita a saída dos pods. Sem esta regra, o DNS e o RabbitMQ funcionavam, mas o Gateway não chegava ao Catalog, ao Order nem ao Redis (ligação recusada). A regra autoriza só o que os pods usam: os outros pods do `grupo08`, o DNS e o RabbitMQ partilhado.
 - **ServiceMonitors** com a porta `http` e a label `release: kube-prometheus-stack`, que é a que o Prometheus da UMa procura (o nome da instalação Helm).
-- **Dashboards no Grafana da UMa** (pasta Grupo08): **TicketMei - Circuit Breaker** e **TicketMei - Sagas**, importados de `grafana/global/`. As queries filtram por `namespace="grupo08"`, e o datasource escolhe-se na importação.
+- **Dashboards no Grafana da UMa** (pasta Grupo08): P1 (Gateway), Catalog, Order & Notification, Circuit Breaker, Sagas e Raft, importados de `grafana/global/` (o datasource escolhe-se na importação). Os do Kubernetes e do RabbitMQ já lá existem para todos: **Kubernetes / Compute Resources / Namespace (Pods)**, com o namespace `grupo08`, e **RabbitMQ-Overview**. Diferenças em relação aos locais:
+  - as queries filtram por `namespace="grupo08"` e usam o `$__rate_interval`, porque a recolha é de 60 em 60 s;
+  - a label `endpoint` das nossas métricas chama-se lá `exported_endpoint`, porque o ServiceMonitor usa `endpoint` para o nome da porta;
+  - o P1 tem também os painéis do rate limiter, que no local estão no **TicketMei - Kubernetes**;
+  - a CPU e a memória vêm das métricas do Kubernetes da UMa, e não do nosso cAdvisor;
+  - o tamanho da fila `order_created` não aparece: o RabbitMQ partilhado não publica métricas por fila, e vê-se na página dele.
 
 ### Verificação (14 e 15/12/2026)
 
@@ -906,7 +921,8 @@ curl -X POST http://grupo08.10.2.15.161.nip.io/orders -H "Content-Type: applicat
 
 ### Limitações no cluster global
 
-- O Inventory tem uma réplica num `emptyDir`: se o pod reiniciar, o stock volta ao `stock.json` e as reservas perdem-se. O Raft só corre no cluster local.
+- O Raft guarda o log e o voto num `emptyDir`: um pod apagado volta vazio e esquece em quem votou. Uma réplica acabada de arrancar espera 2,5 a 3 s antes de se candidatar, por isso ganha a que ficou com o stock (0,3 a 0,7 s), e nada se perdeu a apagar duas das três ao mesmo tempo. Com as três apagadas, o stock volta ao `stock.json`. Com um disco por réplica, como no cluster local, isto não acontece.
+- Cada réplica do Inventory tem 100m de CPU, o que cabe na quota e chega para as 5 compras por segundo do Ingress. O teste `k6 raft`, com 200 pedidos por segundo, precisa de 200m por réplica e corre no cluster local.
 - O log de emails do Notification também está num `emptyDir`. Perde-se num reinício, sem afetar o serviço.
 - Atrás do Ingress, o Gateway vê o IP do Traefik e não o do cliente, por isso as 5 compras por segundo do rate limiter são partilhadas por todos os clientes. O Gateway ignora o `X-Forwarded-For` de propósito, porque um cliente o pode inventar para fugir ao limite. A demonstração do rate limiter faz-se no cluster local.
 
