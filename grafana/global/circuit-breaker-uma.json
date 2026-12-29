@@ -1010,7 +1010,7 @@
   ],
   "refresh": "5s",
   "schemaVersion": 39,
-  "tags": [],
+  "tags": ["ticketmei", "grupo08", "circuit-breaker", "payment"],
   "templating": {
     "list": []
   },

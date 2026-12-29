@@ -60,7 +60,7 @@
   "liveNow": false,
   "refresh": "5s",
   "schemaVersion": 39,
-  "tags": [],
+  "tags": ["ticketmei", "grupo08", "orders", "notifications"],
   "templating": {
     "list": []
   },
