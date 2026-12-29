@@ -1,21 +1,97 @@
 # Inventory: stock de bilhetes de cada evento. O Order reserva aqui antes de cobrar (passo 1 da Saga)
 # e liberta os bilhetes se o pagamento falhar (compensação).
+#
+# Corre com o Raft (inventory/raft.py), como no cluster local: três réplicas com o mesmo stock. Aguenta a perda
+# de uma; com duas em baixo não há maioria, e as reservas dão 503 em vez de se arriscar vender a mais.
 
+# Um Service por réplica (inventory-0, inventory-1 e inventory-2), só para elas falarem umas com as outras. Um
+# pod que reinicia muda de IP; o IP do Service não muda, e o líder volta a ligar-se logo à réplica que regressa.
+# publishNotReadyAddresses: precisam umas das outras para ficarem prontas, por isso têm de se ver antes disso.
+# Sem a label "app: inventory" de propósito: o ServiceMonitor escolhe os Services por ela, e cada réplica era
+# recolhida três vezes (uma por cada Service que aponta para ela).
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory-0
+  namespace: grupo08
+spec:
+  publishNotReadyAddresses: true
+  selector:
+    statefulset.kubernetes.io/pod-name: inventory-0
+  ports:
+    - name: raft
+      port: 4321
+      targetPort: raft
+    - name: http
+      port: 8005
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory-1
+  namespace: grupo08
+spec:
+  publishNotReadyAddresses: true
+  selector:
+    statefulset.kubernetes.io/pod-name: inventory-1
+  ports:
+    - name: raft
+      port: 4321
+      targetPort: raft
+    - name: http
+      port: 8005
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory-2
+  namespace: grupo08
+spec:
+  publishNotReadyAddresses: true
+  selector:
+    statefulset.kubernetes.io/pod-name: inventory-2
+  ports:
+    - name: raft
+      port: 4321
+      targetPort: raft
+    - name: http
+      port: 8005
+      targetPort: http
+---
+# Service sem IP próprio, que o StatefulSet exige (serviceName)
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory-replicas
+  namespace: grupo08
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: inventory
+  ports:
+    - name: http
+      port: 8005
+      targetPort: http
+---
+# StatefulSet e não Deployment: no Raft cada réplica é alguém em concreto, e o nome dela tem de ser o mesmo depois
+# de um reinício.
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: inventory
   namespace: grupo08
   labels:
     app: inventory
 spec:
-  # Uma réplica com um só processo: um só escritor no SQLite (as 3 réplicas só chegam com o Raft)
-  replicas: 1
-  # Recreate: o pod antigo para antes de o novo arrancar, para nunca haver dois a escrever no mesmo
-  # ficheiro SQLite (no cluster global o disco é NFS). Nesses segundos o Order responde 503 e liberta
-  # "por segurança" as reservas que ficaram sem resposta.
-  strategy:
-    type: Recreate
+  serviceName: inventory-replicas
+  # Mudar este número obriga a mudar também a lista RAFT_NODES
+  replicas: 3
+  # Arrancam as três ao mesmo tempo: uma sozinha nunca ficava pronta, porque não tem maioria. As
+  # atualizações continuam a ser uma réplica de cada vez, e só avançam quando a anterior está pronta (/ready).
+  podManagementPolicy: Parallel
   selector:
     matchLabels:
       app: inventory
@@ -25,9 +101,17 @@ spec:
         app: inventory
     spec:
       enableServiceLinks: false
+      # Uma réplica por nó, se houver nós que cheguem: a falha de um nó só leva uma, e continua a haver maioria
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: inventory
       # Regras "restricted" do cluster global (Pod Security): sem root, sem privilégios.
       # runAsUser é obrigatório porque o Dockerfile define o utilizador pelo nome (appuser, uid 10001).
-      # fsGroup: o disco passa a pertencer ao grupo 10001, para o appuser poder criar o inventory.db.
+      # fsGroup: o disco passa a pertencer ao grupo 10001, para o appuser poder escrever o log.
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -45,26 +129,34 @@ spec:
             capabilities:
               drop: ["ALL"]
           env:
-            - name: INVENTORY_DB_PATH
-              value: /app/data/inventory.db
             - name: WEB_CONCURRENCY
               value: "1"
-            # No global usa-se DELETE (o WAL fica só no cluster local)
-            - name: SQLITE_JOURNAL_MODE
-              value: DELETE
+            # O nome do pod (inventory-0, inventory-1, inventory-2) diz qual das réplicas é esta
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: RAFT_NODE
+              value: $(POD_NAME):4321
+            - name: RAFT_NODES
+              value: inventory-0:4321,inventory-1:4321,inventory-2:4321
           ports:
             - name: http
               containerPort: 8005
+            - name: raft
+              containerPort: 4321
           volumeMounts:
             - name: data
               mountPath: /app/data
+          # /ready: esta réplica já tem o stock atualizado. Só então recebe pedidos.
           readinessProbe:
             httpGet:
-              path: /health
+              path: /ready
               port: http
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
+          # /health não depende das outras réplicas: sem maioria, reiniciar os pods não ajudava
           livenessProbe:
             httpGet:
               path: /health
@@ -75,20 +167,23 @@ spec:
             failureThreshold: 5
           resources:
             requests:
-              cpu: 50m
+              cpu: 25m
               memory: 64Mi
             limits:
-              cpu: 200m
-              memory: 256Mi
+              # A quota do grupo08 são 1500m no total. 100m chegam para as 5 compras por segundo do Ingress; com muito
+              # mais carga o líder atrasa o sinal e há eleições sem ninguém ter falhado (precisava de 200m).
+              cpu: 100m
+              memory: 128Mi
       volumes:
-        # emptyDir: a quota do grupo08 só permite 2 PVCs (já usados pelo Order e pelo Payment).
-        # No arranque, se a base estiver vazia, o stock volta a ser carregado do data/stock.json;
-        # as reservas perdem-se se o pod reiniciar. Para voltar a um disco persistente, ver o PVC
-        # de exemplo do plano (nfs-csi, Prune=false) quando a docente aumentar a quota.
+        # shortcut: emptyDir, porque a quota do grupo08 só permite 2 PVCs (os do Order e do Payment). Um pod apagado
+        # perde o log e o voto, e recupera o stock a partir das outras réplicas; com as três apagadas ao mesmo tempo, o
+        # stock volta ao data/stock.json. Com mais 3 PVCs, usar volumeClaimTemplates como em k8s/inventory.yaml.
         - name: data
           emptyDir: {}
 ---
-# Nome "inventory" no DNS do cluster (http://inventory:8005). O Order chama-o aqui; não é exposto pelo Gateway.
+# Nome "inventory" no DNS do cluster (http://inventory:8005). O Order chama-o aqui, e o pedido vai para qualquer
+# uma das réplicas prontas (um seguidor reencaminha-o para o líder). Não é exposto pelo Gateway. É também por
+# este Service que o ServiceMonitor encontra as três réplicas.
 apiVersion: v1
 kind: Service
 metadata:

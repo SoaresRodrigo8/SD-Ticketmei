@@ -569,7 +569,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum(rate(order_request_duration_seconds_bucket{namespace=\"grupo08\",endpoint=\"/orders\"}[$__rate_interval])) by (le))",
+          "expr": "histogram_quantile(0.95, sum(rate(order_request_duration_seconds_bucket{namespace=\"grupo08\",exported_endpoint=\"/orders\"}[$__rate_interval])) by (le))",
           "legendFormat": "p95 POST /orders",
           "range": true,
           "refId": "A",
@@ -581,7 +581,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum(rate(order_request_duration_seconds_bucket{namespace=\"grupo08\",endpoint=\"/orders\"}[$__rate_interval])) by (le))",
+          "expr": "histogram_quantile(0.50, sum(rate(order_request_duration_seconds_bucket{namespace=\"grupo08\",exported_endpoint=\"/orders\"}[$__rate_interval])) by (le))",
           "legendFormat": "p50 POST /orders",
           "range": true,
           "refId": "B",
